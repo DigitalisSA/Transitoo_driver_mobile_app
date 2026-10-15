@@ -4,7 +4,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/constants/api_constants.dart';
 import '../core/services/kyc_service.dart';
 import '../core/theme/app_colors.dart';
@@ -127,7 +127,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                           child: Column(
                             mainAxisSize: MainAxisSize.min,
                             children: [
-                              const Icon(LucideIcons.fileX,
+                              const Icon(LucideIcons.file,
                                   size: 48, color: AppColors.outline),
                               const SizedBox(height: 12),
                               Text(
@@ -165,7 +165,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
         backgroundColor: AppColors.background,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(LucideIcons.arrowLeft, color: AppColors.onSurface),
+          icon: const Icon(LucideIcons.arrow_left, color: AppColors.onSurface),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
@@ -196,7 +196,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(LucideIcons.alertCircle, size: 48, color: AppColors.error),
+            const Icon(LucideIcons.circle_alert, size: 48, color: AppColors.error),
             const SizedBox(height: 16),
             Text(
               _errorMessage!,
@@ -231,7 +231,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
         child: Column(
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
-            const Icon(LucideIcons.fileX, size: 48, color: AppColors.outline),
+            const Icon(LucideIcons.file, size: 48, color: AppColors.outline),
             const SizedBox(height: 16),
             Text(
               'No documents found',
@@ -277,7 +277,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                         ),
                         child: Icon(
                           _kycStatus == 'APPROVED'
-                              ? LucideIcons.checkCircle2
+                              ? LucideIcons.check
                               : LucideIcons.clock,
                           color: _kycStatus == 'APPROVED'
                               ? AppColors.fleetGreen
@@ -345,11 +345,11 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
     switch (verificationStatus) {
       case 'APPROVED':
         statusColor = AppColors.fleetGreen;
-        statusIcon = LucideIcons.checkCircle2;
+        statusIcon = LucideIcons.check;
         break;
       case 'REJECTED':
         statusColor = AppColors.error;
-        statusIcon = LucideIcons.xCircle;
+        statusIcon = LucideIcons.circle;
         break;
       default:
         statusColor = AppColors.navOrange;
@@ -379,7 +379,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                   shape: BoxShape.circle,
                 ),
                 child: const Icon(
-                  LucideIcons.fileText,
+                  LucideIcons.file_text,
                   color: AppColors.deepNavy,
                   size: 20,
                 ),

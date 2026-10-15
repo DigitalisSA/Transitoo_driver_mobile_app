@@ -2,7 +2,7 @@
 // Specifications grid: Color, Fuel, Transmission, Generation, Capacity, Description.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -18,13 +18,13 @@ class VehicleSpecificationsGrid extends StatelessWidget {
       _SpecData(LucideIcons.palette, 'Color', vehicle.couleur ?? 'N/A'),
       _SpecData(LucideIcons.fuel, 'Fuel', vehicle.carburant ?? 'N/A'),
       _SpecData(
-          LucideIcons.settings2, 'Transmission', vehicle.transmission ?? 'N/A'),
+          LucideIcons.settings, 'Transmission', vehicle.transmission ?? 'N/A'),
       _SpecData(
           LucideIcons.calendar, 'Generation', vehicle.generation ?? 'N/A'),
       _SpecData(
           LucideIcons.package, 'Capacity', vehicle.capaciteCharge ?? 'N/A'),
       _SpecData(
-          LucideIcons.fileText, 'Description', vehicle.description ?? 'N/A'),
+          LucideIcons.file_text, 'Description', vehicle.description ?? 'N/A'),
     ];
 
     final crossAxisCount = MediaQuery.of(context).size.width > 600 ? 3 : 2;

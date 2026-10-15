@@ -2,7 +2,7 @@
 import 'dart:io';
 import 'package:flutter/material.dart';
 import 'package:image_picker/image_picker.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/kyc_service.dart';
@@ -301,7 +301,7 @@ class _KycUploadScreenState extends State<KycUploadScreen> {
           mainAxisAlignment: MainAxisAlignment.center,
           children: [
             const Icon(
-              LucideIcons.alertCircle,
+              LucideIcons.circle_alert,
               size: 48,
               color: AppColors.error,
             ),
@@ -343,7 +343,7 @@ class _KycUploadScreenState extends State<KycUploadScreen> {
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
-                        LucideIcons.fileText,
+                        LucideIcons.file_text,
                         color: AppColors.navOrange,
                         size: 24,
                       ),
@@ -562,7 +562,7 @@ class _KycUploadScreenState extends State<KycUploadScreen> {
                       mainAxisAlignment: MainAxisAlignment.center,
                       children: [
                         Icon(
-                          LucideIcons.uploadCloud,
+                          LucideIcons.cloud_upload,
                           size: 28,
                           color: AppColors.onSurfaceVariant
                               .withOpacity(0.5),

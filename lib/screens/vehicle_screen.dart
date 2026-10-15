@@ -6,7 +6,7 @@
 
 import 'package:driver_app/core/widgets/bottom_nav_bar.dart';
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/models/vehicle_model.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/user_service.dart';

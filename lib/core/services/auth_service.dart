@@ -71,9 +71,10 @@ class AuthService {
         final user = data['user'] as Map<String, dynamic>?;
         final roleName = (data['role_name'] ?? '').toString().toUpperCase();
 
-        // ── ROLE GATE: only DRIVER role can use this app ──
-        if (roleName != 'DRIVER') {
-          print('[AUTH_SERVICE] Blocked login — role is "$roleName", expected DRIVER');
+        // ── ROLE GATE: only DRIVER and DRIVER_FREELANCE can use this app ──
+        final allowedRoles = {'DRIVER', 'DRIVER_FREELANCE'};
+        if (!allowedRoles.contains(roleName)) {
+          print('[AUTH_SERVICE] Blocked login — role is "$roleName", expected DRIVER or DRIVER_FREELANCE');
           return {
             'success': false,
             'errorType': errorAccountLocked,

@@ -121,6 +121,7 @@ class AppLocalizations {
   String get gpsRequired => _t('gps_required');
   String get gpsRequiredMessage => _t('gps_required_message');
   String get gpsIsDisabled => _t('gps_is_disabled');
+  String get viewActiveDelivery => _t('view_active_delivery');
 
   // ═══════════════════════════════════════════════════════
   // POST-LOGIN LOADING
@@ -334,8 +335,8 @@ class AppLocalizations {
       'completed': 'Completed',
       'failed_after_attempts': 'Failed after {max} attempts',
       'skipped': 'Skipped',
-      'network_warning':
-          'Some services are unreachable. Retrying remaining tasks...',
+      'network_warning':'Some services are unreachable. Retrying remaining tasks...',
+      'view_active_delivery': 'View Active Delivery',
 
       // Profile
       'account': 'Account',
@@ -452,13 +453,14 @@ class AppLocalizations {
       'otp_resent': 'Code OTP renvoyé !',
       'invalid_otp': 'OTP invalide',
       'failed_to_resend_otp': 'Échec du renvoi du code OTP',
+      'view_active_delivery': 'Voir la livraison active',
 
       // Home
       'good_morning': 'Bonjour',
       'good_afternoon': 'Bon après-midi',
       'good_evening': 'Bonsoir',
       'youre_available': 'Vous êtes disponible',
-      'youre_offline': 'Vous êtes hors ligne',
+      'youre_offline': 'Vous nêtes pas visible',
       'ready_for_pickup': 'Prêt pour les courses',
       'no_ride_requests': 'Vous ne recevrez pas de demandes de course',
       'gps_disabled_availability':

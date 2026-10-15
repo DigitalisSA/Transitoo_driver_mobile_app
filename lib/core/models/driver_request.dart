@@ -336,6 +336,140 @@ class DriverRequest {
     );
   }
 
+    /// Parses a raw API order JSON (e.g. from OrderService.getOrders)
+  factory DriverRequest.fromJson(Map<String, dynamic> json) {
+    final pickupLat = _toDouble(
+      json['pickupLat'] ?? json['pickup_lat'] ?? json['pickupLatitude'],
+    );
+    final pickupLng = _toDouble(
+      json['pickupLng'] ??
+          json['pickup_lng'] ??
+          json['pickupLongitude'] ??
+          json['pickup_lon'],
+    );
+    final dropoffLat = _toDouble(
+      json['dropoffLat'] ?? json['dropoff_lat'] ?? json['dropoffLatitude'],
+    );
+    final dropoffLng = _toDouble(
+      json['dropoffLng'] ??
+          json['dropoff_lng'] ??
+          json['dropoffLongitude'] ??
+          json['dropoff_lon'],
+    );
+
+    return DriverRequest(
+      eventType:
+          json['eventType']?.toString() ??
+          json['type']?.toString() ??
+          'client_new_request',
+      requestId:
+          json['id']?.toString() ??
+          json['requestId']?.toString() ??
+          'unknown',
+      clientName: _pickFirstNotEmpty([
+            json['clientName']?.toString(),
+            json['client_name']?.toString(),
+            json['client']?['name']?.toString(),
+            json['user']?['name']?.toString(),
+          ]) ??
+          'Unknown',
+      clientPhone: _pickFirstNotEmpty([
+            json['clientPhone']?.toString(),
+            json['client_phone']?.toString(),
+            json['client']?['phone']?.toString(),
+            json['user']?['phone']?.toString(),
+          ]) ??
+          'N/A',
+      clientPrice: _pickFirstNotEmpty([
+            json['clientPrice']?.toString(),
+            json['client_price']?.toString(),
+            json['price']?.toString(),
+            json['amount']?.toString(),
+            json['total']?.toString(),
+          ]) ??
+          'N/A',
+      deliveryLocation: _pickFirstNotEmpty([
+            json['deliveryLocation']?.toString(),
+            json['delivery_location']?.toString(),
+            json['dropoffAddress']?.toString(),
+            json['dropoff_address']?.toString(),
+          ]) ??
+          'N/A',
+      serviceType:
+          json['serviceType']?.toString() ?? json['service_type']?.toString(),
+      city: json['city']?.toString(),
+      receivedAt:
+          DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
+          DateTime.now(),
+      pickupLocation:
+          (pickupLat != null && pickupLng != null)
+              ? LatLng(pickupLat, pickupLng)
+              : null,
+      dropoffLocation:
+          (dropoffLat != null && dropoffLng != null)
+              ? LatLng(dropoffLat, dropoffLng)
+              : null,
+      pickupAddressName: _pickFirstNotEmpty([
+        json['pickupAddressName']?.toString(),
+        json['pickup_address_name']?.toString(),
+        json['pickupAddress']?.toString(),
+        json['pickup_address']?.toString(),
+      ]),
+      pickupAddressStreet: _pickFirstNotEmpty([
+        json['pickupAddressStreet']?.toString(),
+        json['pickup_address_street']?.toString(),
+        json['pickupStreet']?.toString(),
+      ]),
+      pickupAddressCity: _pickFirstNotEmpty([
+        json['pickupAddressCity']?.toString(),
+        json['pickup_address_city']?.toString(),
+        json['pickupCity']?.toString(),
+      ]),
+      dropoffAddressName: _pickFirstNotEmpty([
+        json['dropoffAddressName']?.toString(),
+        json['dropoff_address_name']?.toString(),
+        json['dropoffAddress']?.toString(),
+        json['dropoff_address']?.toString(),
+      ]),
+      dropoffAddressStreet: _pickFirstNotEmpty([
+        json['dropoffAddressStreet']?.toString(),
+        json['dropoff_address_street']?.toString(),
+        json['dropoffStreet']?.toString(),
+      ]),
+      dropoffAddressCity: _pickFirstNotEmpty([
+        json['dropoffAddressCity']?.toString(),
+        json['dropoff_address_city']?.toString(),
+        json['dropoffCity']?.toString(),
+      ]),
+      packageType: _pickFirstNotEmpty([
+        json['packageType']?.toString(),
+        json['package_type']?.toString(),
+        json['package']?.toString(),
+        json['itemType']?.toString(),
+      ]),
+      packageWeight: _pickFirstNotEmpty([
+        json['packageWeight']?.toString(),
+        json['package_weight']?.toString(),
+        json['weight']?.toString(),
+      ]),
+      packageSize: _pickFirstNotEmpty([
+        json['packageSize']?.toString(),
+        json['package_size']?.toString(),
+        json['size']?.toString(),
+      ]),
+      distanceKm: _toDouble(
+        json['distanceKm'] ?? json['distance_km'] ?? json['distance'],
+      ),
+      etaMinutes: _toInt(
+        json['etaMinutes'] ??
+            json['eta_minutes'] ??
+            json['durationMinutes'] ??
+            json['duration_minutes'] ??
+            json['eta'],
+      ),
+    );
+  }
+
   static String? _pickFirstNotEmpty(List<String?> candidates) {
     for (final c in candidates) {
       if (c != null && c.isNotEmpty && c != 'null' && c != 'string') {

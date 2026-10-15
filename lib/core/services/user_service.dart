@@ -97,11 +97,17 @@ class UserService {
     final user = await getUser();
     if (user == null) return null;
 
+    // Prefer composite keys if the payload provides them
+    final displayName =
+        (user['displayName'] ?? user['full_name'] ?? user['name'])
+            ?.toString()
+            .trim();
+    if (displayName != null && displayName.isNotEmpty) return displayName;
+
     final first = user['first_name'] ?? '';
     final last = user['last_name'] ?? '';
     return '${first.toString().trim()} ${last.toString().trim()}'.trim();
   }
-
   static Future<void> clearUser() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_userDataKey);

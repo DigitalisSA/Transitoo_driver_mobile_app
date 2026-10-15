@@ -3,7 +3,6 @@
 // FULLY LOCALIZED.
 // OPTIMIZED: Cache-first loading via HomeDataService. Instant paint from
 //            SharedPreferences. Network only called when cache is stale.
-
 import 'dart:async';
 import 'package:driver_app/core/l10n/app_localizations.dart';
 import 'package:driver_app/core/services/background_location_service.dart';
@@ -15,7 +14,7 @@ import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/device_service.dart';
 import '../core/services/geocoding_service.dart';
@@ -28,6 +27,8 @@ import '../core/utils/currency_formatter.dart';
 import '../core/widgets/main_layout.dart';
 import 'profile_screen.dart';
 import 'vehicle_screen.dart';
+import '../core/models/driver_request.dart';
+import 'active_delivery_screen.dart';
 
 // ═══════════════════════════════════════════════════════════
 // Recent Order Display Model
@@ -69,15 +70,16 @@ class HomeScreen extends StatefulWidget {
   State<HomeScreen> createState() => _HomeScreenState();
 }
 
-class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
+class _HomeScreenState extends State<HomeScreen>
+    with TickerProviderStateMixin, WidgetsBindingObserver {
   // ── Client visibility (driver toggle) ──
   _AvailabilityState _availabilityState = _AvailabilityState.offline;
   bool _isToggling = false;
   String? _activeOrderId;
+  Map<String, dynamic>? _activeOrderData;
 
-  // ── Device tracking ──
+  // ─ Device tracking ──
   bool _isTracking = false;
-
   LatLng? _currentPosition;
   final MapController _mapController = MapController();
   StreamSubscription<Position>? _positionStream;
@@ -113,8 +115,10 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   @override
   void initState() {
     super.initState();
+    // Observe app lifecycle to detect when the app is fully closed/killed
+    WidgetsBinding.instance.addObserver(this);
+    
     print('[HomeScreen] Initializing');
-
     BackgroundLocationService.instance.configure();
     _initLocation();
     _startGpsMonitoring();
@@ -123,7 +127,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       vsync: this,
       duration: const Duration(milliseconds: 1200),
     )..repeat(reverse: true);
-
     _pulseAnimation = Tween<double>(begin: 1.0, end: 1.5).animate(
       CurvedAnimation(parent: _pulseController, curve: Curves.easeInOut),
     );
@@ -138,6 +141,9 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   @override
   void dispose() {
+    // Remove lifecycle observer
+    WidgetsBinding.instance.removeObserver(this);
+    
     _pulseController.dispose();
     _positionStream?.cancel();
     _gpsCheckTimer?.cancel();
@@ -146,9 +152,78 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }
 
   // ─────────────────────────────────────────────────────
+  // APP LIFECYCLE — Handle app termination
+  // ─────────────────────────────────────────────────────
+  @override
+  void didChangeAppLifecycleState(AppLifecycleState state) {
+    super.didChangeAppLifecycleState(state);
+    print('[HomeScreen] App lifecycle state changed: $state');
+    
+    // When the app is fully closed/killed (detached), set driver offline.
+    // Note: Background (paused) does NOT trigger this, keeping the driver active.
+    if (state == AppLifecycleState.detached) {
+      print('[HomeScreen] Detected detached state, triggering termination handler...');
+      _handleAppTermination();
+    }
+  }
+
+  Future<void> _handleAppTermination() async {
+    print('[HomeScreen] App is being terminated. Setting driver offline...');
+    
+    // 1. Update local persistence immediately so next launch shows offline
+    await BackgroundLocationService.instance.setOnlineState(false);
+    await HomeDataService.cacheAvailability(false);
+    
+    // 2. Fetch credentials directly from storage in case the widget's 
+    // state variables haven't been populated yet (e.g., app killed quickly).
+    final driverId = await UserService.getDriverId();
+    final token = await AuthService.getToken();
+
+    // 3. Attempt to notify backend (best-effort). 
+    // Note: The OS may kill the isolate before the network request completes.
+    if (driverId != null && token != null) {
+      try {
+        print('[HomeScreen] Sending OFFLINE request to backend for driver: $driverId');
+        final result = await DriverService.updateAvailabilityStatus(
+          driverId: driverId,
+          token: token,
+          availabilityStatus: 'OFFLINE',
+        );
+        
+        if (result['success'] == true) {
+          print('[HomeScreen] Successfully sent OFFLINE request on termination.');
+        } else {
+          print('[HomeScreen] Backend rejected OFFLINE request: ${result['message']}');
+        }
+      } catch (e) {
+        print('[HomeScreen] Failed to send OFFLINE request on termination: $e');
+      }
+    } else {
+      print('[HomeScreen] Cannot send OFFLINE request: missing driverId or token in storage.');
+    }
+  }
+
+  void _goToActiveDelivery() {
+    if (_activeOrderData == null) {
+      _showErrorSnackBar('No active delivery found');
+      return;
+    }
+    try {
+      final request = DriverRequest.fromJson(_activeOrderData!);
+      Navigator.of(context).push(
+        MaterialPageRoute(
+          builder: (_) => ActiveDeliveryScreen(request: request),
+        ),
+      );
+    } catch (e) {
+      print('[HomeScreen] _goToActiveDelivery error: $e');
+      _showErrorSnackBar('Could not open active delivery');
+    }
+  }
+
+  // ─────────────────────────────────────────────────────
   // ACTIVE ORDER STATUS HELPER
   // ─────────────────────────────────────────────────────
-
   bool _isActiveOrderStatus(String status) {
     return [
       'DRIVER_ASSIGNED',
@@ -163,7 +238,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // REFRESH HANDLER
   // ─────────────────────────────────────────────────────
-
   Future<void> _onRefresh() async {
     print('[HomeScreen] Pull-to-refresh triggered');
     await Future.wait([
@@ -195,25 +269,22 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   /// Otherwise falls back to the local persisted AVAILABLE / OFFLINE flag.
   Future<void> _syncAvailabilityState() async {
     if (_driverId == null || _authToken == null) return;
-
     try {
       final result = await OrderService.getOrders(token: _authToken!);
       if (result['success'] == true && result['data'] != null) {
         final orders = (result['data'] as List).cast<Map<String, dynamic>>();
-
-        final activeOrder = orders.where(
-          (o) {
-            final status = o['status']?.toString() ?? '';
-            final driverId = o['driverId']?.toString();
-            return driverId == _driverId && _isActiveOrderStatus(status);
-          },
-        ).firstOrNull;
+        final activeOrder = orders.where((o) {
+          final status = o['status']?.toString() ?? '';
+          final driverId = o['driverId']?.toString();
+          return driverId == _driverId && _isActiveOrderStatus(status);
+        }).firstOrNull;
 
         if (activeOrder != null) {
           if (mounted) {
             setState(() {
               _availabilityState = _AvailabilityState.busy;
               _activeOrderId = activeOrder['id']?.toString();
+              _activeOrderData = activeOrder;
             });
           }
           print('[HomeScreen] Synced state → BUSY (order: $_activeOrderId)');
@@ -229,9 +300,14 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       final wasAvailable =
           await BackgroundLocationService.instance.getOnlineState();
       if (mounted) {
-        setState(() => _availabilityState = wasAvailable
-            ? _AvailabilityState.available
-            : _AvailabilityState.offline);
+        setState(
+          () => _availabilityState =
+              wasAvailable
+                  ? _AvailabilityState.available
+                  : _AvailabilityState.offline,
+        );
+        _activeOrderData = null; // ← NEW
+        _activeOrderId = null;
       }
       await HomeDataService.cacheAvailability(wasAvailable);
     } catch (e) {
@@ -241,8 +317,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
 
   // ─────────────────────────────────────────────────────
   // User data — CACHE FIRST
-  // ─────────────────────────────────────────────────────
-
+  // ────────────────────────────────────────────────────
   Future<void> _loadUserData() async {
     // 1. Paint cached data instantly (zero flicker)
     final cachedUser = await HomeDataService.getCachedUser();
@@ -264,24 +339,32 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       });
     }
     if (mounted && cachedOrders != null) {
-      _recentOrders = cachedOrders.map((o) => _RecentOrderDisplay(
-        orderId: o['orderId']?.toString() ?? '',
-        price: _parseDouble(o['price']) ?? 0,
-        distanceKm: _parseDouble(o['distanceKm']) ?? 0,
-        durationMinutes: o['durationMinutes'] != null
-            ? (o['durationMinutes'] as num).round()
-            : null,
-        status: o['status']?.toString() ?? '',
-        createdAt: DateTime.tryParse(o['createdAt']?.toString() ?? '') ?? DateTime.now(),
-        pickupAddress: o['pickupAddress']?.toString() ?? '',
-        dropoffAddress: o['dropoffAddress']?.toString() ?? '',
-      )).toList();
+      _recentOrders = cachedOrders
+          .map(
+            (o) => _RecentOrderDisplay(
+              orderId: o['orderId']?.toString() ?? '',
+              price: _parseDouble(o['price']) ?? 0,
+              distanceKm: _parseDouble(o['distanceKm']) ?? 0,
+              durationMinutes: o['durationMinutes'] != null
+                  ? (o['durationMinutes'] as num).round()
+                  : null,
+              status: o['status']?.toString() ?? '',
+              createdAt: DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
+                  DateTime.now(),
+              pickupAddress: o['pickupAddress']?.toString() ?? '',
+              dropoffAddress: o['dropoffAddress']?.toString() ?? '',
+            ),
+          )
+          .toList();
       setState(() => _ordersLoading = false);
     }
     if (mounted && cachedAvailability != null) {
-      setState(() => _availabilityState = cachedAvailability
-          ? _AvailabilityState.available
-          : _AvailabilityState.offline);
+      setState(
+        () => _availabilityState =
+            cachedAvailability
+                ? _AvailabilityState.available
+                : _AvailabilityState.offline,
+      );
     }
 
     // 2. Load auth credentials
@@ -291,7 +374,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final token = await AuthService.getToken();
 
     if (!mounted) return;
-
     setState(() {
       if (firstName != null && firstName.isNotEmpty) _userFirstName = firstName;
       if (fullName != null && fullName.isNotEmpty) _userFullName = fullName;
@@ -303,11 +385,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     await HomeDataService.cacheUser(_userFirstName, _userFullName);
 
     // 3. Conditionally fetch from network (stale-while-revalidate)
-    final needStats = cachedStats == null || await HomeDataService.isStatsCacheStale();
-    final needOrders = cachedOrders == null || await HomeDataService.isOrdersCacheStale();
-
+    final needStats =
+        cachedStats == null || await HomeDataService.isStatsCacheStale();
+    final needOrders =
+        cachedOrders == null || await HomeDataService.isOrdersCacheStale();
     if (needStats) await _loadStats();
     if (needOrders) await _loadRecentOrders();
+
     await _syncAvailabilityState();
 
     // 4. Background location / device tracking
@@ -331,10 +415,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // SYSTEM 1: Device Tracking
   // ─────────────────────────────────────────────────────
-
   Future<void> _startDeviceTracking() async {
     if (_isTracking) return;
-
     try {
       final deviceInfo = await DeviceService.getDeviceInfo();
       await BackgroundLocationService.instance.saveCredentials(
@@ -342,21 +424,19 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
         driverId: _driverId!,
         deviceInfo: deviceInfo,
       );
-
       await BackgroundLocationService.instance.start();
-
       final heartbeatOk =
           await BackgroundLocationService.instance.sendHeartbeat(
         driverId: _driverId!,
         token: _authToken!,
         deviceInfo: deviceInfo ?? {},
       );
-
       if (heartbeatOk) {
         setState(() => _isTracking = true);
         print('[HomeScreen] Device tracking started — heartbeats active');
       } else {
-        print('[HomeScreen] First heartbeat failed — will retry via bg service');
+        print(
+            '[HomeScreen] First heartbeat failed — will retry via bg service');
         setState(() => _isTracking = true);
       }
     } catch (e) {
@@ -367,37 +447,37 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // SYSTEM 2: Client Visibility
   // ─────────────────────────────────────────────────────
-
   Future<void> _setAvailability(String status) async {
     if (_driverId == null || _authToken == null) return;
     final loc = AppLocalizations.of(context);
-
     try {
       final result = await DriverService.updateAvailabilityStatus(
         driverId: _driverId!,
         token: _authToken!,
         availabilityStatus: status,
       );
-
       if (result['success'] == true) {
         final isNow = status == 'AVAILABLE';
-        setState(() => _availabilityState = isNow
-            ? _AvailabilityState.available
-            : _AvailabilityState.offline);
+        setState(
+          () => _availabilityState =
+              isNow
+                  ? _AvailabilityState.available
+                  : _AvailabilityState.offline,
+        );
+        _activeOrderData = null; // ← NEW
+        _activeOrderId = null;
         await BackgroundLocationService.instance.setOnlineState(isNow);
         await HomeDataService.cacheAvailability(isNow);
         print('[HomeScreen] Availability set to $status');
       } else {
         final message = result['message']?.toString() ?? '';
         print('[HomeScreen] Availability failed: $message');
-
         final lower = message.toLowerCase();
         if (lower.contains('course') ||
             lower.contains('busy') ||
             lower.contains('disponibilité pendant')) {
           setState(() => _availabilityState = _AvailabilityState.busy);
         }
-
         _showErrorSnackBar(loc.backendMessage(result['message']));
       }
     } catch (e) {
@@ -409,7 +489,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Toggle handler
   // ─────────────────────────────────────────────────────
-
   Future<void> _toggleAvailability() async {
     if (_isToggling || _driverId == null || _authToken == null) return;
     final loc = AppLocalizations.of(context);
@@ -420,7 +499,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
 
     final goingAvailable = _availabilityState == _AvailabilityState.offline;
-
     if (goingAvailable) {
       final gpsEnabled = await Geolocator.isLocationServiceEnabled();
       if (!gpsEnabled) {
@@ -431,7 +509,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
 
     setState(() => _isToggling = true);
-
     try {
       final status = goingAvailable ? 'AVAILABLE' : 'OFFLINE';
       await _setAvailability(status);
@@ -446,7 +523,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Stats — with optional forceNetwork
   // ─────────────────────────────────────────────────────
-
   Future<void> _loadStats({bool forceNetwork = false}) async {
     if (_driverId == null || _authToken == null) {
       if (mounted) setState(() => _statsLoading = false);
@@ -471,21 +547,18 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
 
     setState(() => _statsLoading = true);
-
     try {
       final results = await Future.wait([
         StatsService.getTripCount(driverId: _driverId!, token: _authToken!),
-        StatsService.getAverageRating(driverId: _driverId!, token: _authToken!),
+        StatsService.getAverageRating(
+            driverId: _driverId!, token: _authToken!),
       ]);
-
       if (!mounted) return;
-
       setState(() {
         _trips = results[0] as int;
         _rating = (results[1] as double?) ?? 0.0;
         _statsLoading = false;
       });
-
       await HomeDataService.cacheStats(_trips, _rating);
     } catch (e) {
       print('[HomeScreen] _loadStats error: $e');
@@ -496,7 +569,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Recent Orders — with optional forceNetwork
   // ─────────────────────────────────────────────────────
-
   Future<void> _loadRecentOrders({bool forceNetwork = false}) async {
     if (_driverId == null || _authToken == null) {
       if (mounted) setState(() => _ordersLoading = false);
@@ -506,20 +578,25 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     if (!forceNetwork) {
       final cached = await HomeDataService.getCachedOrders();
       if (cached != null) {
-        _recentOrders = cached.map((o) => _RecentOrderDisplay(
-          orderId: o['orderId']?.toString() ?? '',
-          price: _parseDouble(o['price']) ?? 0,
-          distanceKm: _parseDouble(o['distanceKm']) ?? 0,
-          durationMinutes: o['durationMinutes'] != null
-              ? (o['durationMinutes'] as num).round()
-              : null,
-          status: o['status']?.toString() ?? '',
-          createdAt: DateTime.tryParse(o['createdAt']?.toString() ?? '') ?? DateTime.now(),
-          pickupAddress: o['pickupAddress']?.toString() ?? '',
-          dropoffAddress: o['dropoffAddress']?.toString() ?? '',
-        )).toList();
+        _recentOrders = cached
+            .map(
+              (o) => _RecentOrderDisplay(
+                orderId: o['orderId']?.toString() ?? '',
+                price: _parseDouble(o['price']) ?? 0,
+                distanceKm: _parseDouble(o['distanceKm']) ?? 0,
+                durationMinutes: o['durationMinutes'] != null
+                    ? (o['durationMinutes'] as num).round()
+                    : null,
+                status: o['status']?.toString() ?? '',
+                createdAt:
+                    DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
+                        DateTime.now(),
+                pickupAddress: o['pickupAddress']?.toString() ?? '',
+                dropoffAddress: o['dropoffAddress']?.toString() ?? '',
+              ),
+            )
+            .toList();
         if (mounted) setState(() => _ordersLoading = false);
-
         if (!await HomeDataService.isOrdersCacheStale()) {
           print('[HomeScreen] Orders cache fresh — skipping network');
           return;
@@ -528,25 +605,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     }
 
     setState(() => _ordersLoading = true);
-
     try {
       final result = await OrderService.getOrders(token: _authToken!);
-
       if (!mounted) return;
-
       if (result['success'] != true || result['data'] == null) {
         setState(() => _ordersLoading = false);
         return;
       }
-
-      final allOrders = (result['data'] as List)
-          .map((e) => e as Map<String, dynamic>)
-          .toList();
-
-      final driverOrders = allOrders
-          .where((o) => o['driverId']?.toString() == _driverId)
-          .toList();
-
+      final allOrders =
+          (result['data'] as List).map((e) => e as Map<String, dynamic>).toList();
+      final driverOrders =
+          allOrders.where((o) => o['driverId']?.toString() == _driverId).toList();
       driverOrders.sort((a, b) {
         final aDate =
             DateTime.tryParse(a['createdAt']?.toString() ?? '') ?? DateTime(0);
@@ -554,19 +623,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             DateTime.tryParse(b['createdAt']?.toString() ?? '') ?? DateTime(0);
         return bDate.compareTo(aDate);
       });
-
       final recent = driverOrders.take(2).toList();
-
       final displayOrders = <_RecentOrderDisplay>[];
       for (final order in recent) {
         final pLat = _parseDouble(order['pickupLat']);
         final pLng = _parseDouble(order['pickupLng']);
         final dLat = _parseDouble(order['dropoffLat']);
         final dLng = _parseDouble(order['dropoffLng']);
-
         String pickupAddr = 'Pickup location';
         String dropoffAddr = 'Drop-off location';
-
         if (pLat != null && pLng != null) {
           pickupAddr = await GeocodingService.reverseGeocode(pLat, pLng);
         }
@@ -575,39 +640,42 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           dropoffAddr = await GeocodingService.reverseGeocode(dLat, dLng);
         }
         if (!mounted) return;
-
-        displayOrders.add(_RecentOrderDisplay(
-          orderId: order['id']?.toString() ?? '',
-          price: _parseDouble(order['price']) ?? 0,
-          distanceKm: _parseDouble(order['distanceKm']) ?? 0,
-          durationMinutes: _parseDouble(order['durationMinutes'])?.round(),
-          status: order['status']?.toString() ?? '',
-          createdAt:
-              DateTime.tryParse(order['createdAt']?.toString() ?? '') ??
-                  DateTime.now(),
-          pickupAddress: pickupAddr,
-          dropoffAddress: dropoffAddr,
-        ));
+        displayOrders.add(
+          _RecentOrderDisplay(
+            orderId: order['id']?.toString() ?? '',
+            price: _parseDouble(order['price']) ?? 0,
+            distanceKm: _parseDouble(order['distanceKm']) ?? 0,
+            durationMinutes: _parseDouble(order['durationMinutes'])?.round(),
+            status: order['status']?.toString() ?? '',
+            createdAt:
+                DateTime.tryParse(order['createdAt']?.toString() ?? '') ??
+                    DateTime.now(),
+            pickupAddress: pickupAddr,
+            dropoffAddress: dropoffAddr,
+          ),
+        );
       }
-
       if (!mounted) return;
       setState(() {
         _recentOrders = displayOrders;
         _ordersLoading = false;
       });
-
       // Cache display orders
       await HomeDataService.cacheOrders(
-        displayOrders.map((o) => {
-          'orderId': o.orderId,
-          'price': o.price,
-          'distanceKm': o.distanceKm,
-          'durationMinutes': o.durationMinutes,
-          'status': o.status,
-          'createdAt': o.createdAt.toIso8601String(),
-          'pickupAddress': o.pickupAddress,
-          'dropoffAddress': o.dropoffAddress,
-        }).toList(),
+        displayOrders
+            .map(
+              (o) => {
+                'orderId': o.orderId,
+                'price': o.price,
+                'distanceKm': o.distanceKm,
+                'durationMinutes': o.durationMinutes,
+                'status': o.status,
+                'createdAt': o.createdAt.toIso8601String(),
+                'pickupAddress': o.pickupAddress,
+                'dropoffAddress': o.dropoffAddress,
+              },
+            )
+            .toList(),
       );
     } catch (e) {
       print('[HomeScreen] _loadRecentOrders error: $e');
@@ -626,7 +694,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // GPS monitoring
   // ─────────────────────────────────────────────────────
-
   void _startGpsMonitoring() {
     _checkGpsStatus();
     _gpsCheckTimer = Timer.periodic(
@@ -639,23 +706,19 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     try {
       final enabled = await Geolocator.isLocationServiceEnabled();
       if (!mounted) return;
-
       final wasEnabled = _gpsEnabled;
       setState(() => _gpsEnabled = enabled);
-
       if (!enabled) {
         if (!_gpsDialogShowing) {
           final now = DateTime.now();
           final canShow = _lastGpsWarningDismissed == null ||
               now.difference(_lastGpsWarningDismissed!).inSeconds >=
                   _gpsWarningCooldownSeconds;
-
           if (canShow) _showGpsWarningDialog();
         }
       } else if (!wasEnabled) {
         print('[HomeScreen] GPS re-enabled');
         _initLocation();
-
         if (_isTracking && _driverId != null && _authToken != null) {
           await BackgroundLocationService.instance.start();
         }
@@ -668,7 +731,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   void _showGpsWarningDialog() {
     final loc = AppLocalizations.of(context);
     _gpsDialogShowing = true;
-
     showDialog(
       context: context,
       barrierDismissible: false,
@@ -684,7 +746,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
             shape: BoxShape.circle,
           ),
           child: const Icon(
-            LucideIcons.mapPinOff,
+            LucideIcons.map_pin_off,
             size: 28,
             color: AppColors.navOrange,
           ),
@@ -733,7 +795,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Error
   // ─────────────────────────────────────────────────────
-
   void _showErrorSnackBar(String message) {
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
@@ -749,25 +810,20 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Location
   // ─────────────────────────────────────────────────────
-
   Future<void> _initLocation() async {
     final gpsEnabled = await Geolocator.isLocationServiceEnabled();
     if (!gpsEnabled) {
       if (mounted) setState(() => _gpsEnabled = false);
       return;
     }
-
     final position = await LocationService.getCurrentPosition();
     if (position == null) return;
     if (!mounted) return;
-
     setState(() {
       _currentPosition = LatLng(position.latitude, position.longitude);
       _gpsEnabled = true;
     });
-
     _mapController.move(_currentPosition!, 15.0);
-
     _positionStream?.cancel();
     _positionStream = LocationService.getPositionStream().listen((position) {
       if (!mounted) return;
@@ -780,21 +836,17 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Navigation
   // ─────────────────────────────────────────────────────
-
   void _handleNavTap(BuildContext context, int index, String routeName) {
     if (index == 0) return;
     final loc = AppLocalizations.of(context);
-
     switch (routeName) {
       case '/vehicle':
-        Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const VehicleScreen()),
-        );
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const VehicleScreen()));
         break;
       case '/profile':
-        Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const ProfileScreen()),
-        );
+        Navigator.of(context)
+            .push(MaterialPageRoute(builder: (_) => const ProfileScreen()));
         break;
     }
   }
@@ -815,13 +867,11 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ─────────────────────────────────────────────────────
   // Date formatting
   // ─────────────────────────────────────────────────────
-
   String _formatOrderDate(DateTime dt) {
     final local = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final orderDate = DateTime(local.year, local.month, local.day);
-
     String dayPrefix;
     if (orderDate == today) {
       dayPrefix = 'Today';
@@ -834,7 +884,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       ];
       dayPrefix = '${months[local.month - 1]} ${local.day}';
     }
-
     final hour = local.hour.toString().padLeft(2, '0');
     final min = local.minute.toString().padLeft(2, '0');
     return '$dayPrefix, $hour:$min';
@@ -843,7 +892,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════
   // Build
   // ═══════════════════════════════════════════════════════════
-
   @override
   Widget build(BuildContext context) {
     return MainLayout(
@@ -856,31 +904,41 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           color: AppColors.fleetGreen,
           backgroundColor: AppColors.surface,
           displacement: 40,
-          child: SingleChildScrollView(
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, kNavBarTotalOverlayHeight),
-            physics: const AlwaysScrollableScrollPhysics(),
-            child: AnimatedOpacity(
-              opacity: _showContent ? 1.0 : 0.0,
-              duration: const Duration(milliseconds: 600),
-              curve: Curves.easeOut,
-              child: Column(
-                crossAxisAlignment: CrossAxisAlignment.start,
-                children: [
-                  const SizedBox(height: 8),
-                  _buildAppBar(),
-                  const SizedBox(height: 20),
-                  _buildOnlineStatusCard(),
-                  const SizedBox(height: 16),
-                  _buildStatsRow(),
-                  const SizedBox(height: 24),
-                  _buildRecentActivityHeader(),
-                  const SizedBox(height: 12),
-                  _buildRecentActivityContent(),
-                  const SizedBox(height: 20),
-                  _buildMapSection(),
-                ],
-              ),
-            ),
+          child: LayoutBuilder(
+            builder: (context, constraints) {
+              return SingleChildScrollView(
+                padding: const EdgeInsets.fromLTRB(
+                  16, 0, 16, kNavBarTotalOverlayHeight,
+                ),
+                physics: const AlwaysScrollableScrollPhysics(),
+                child: ConstrainedBox(
+                  constraints: BoxConstraints(minHeight: constraints.maxHeight),
+                  child: AnimatedOpacity(
+                    opacity: _showContent ? 1.0 : 0.0,
+                    duration: const Duration(milliseconds: 600),
+                    curve: Curves.easeOut,
+                    child: Column(
+                      mainAxisSize: MainAxisSize.min,
+                      crossAxisAlignment: CrossAxisAlignment.start,
+                      children: [
+                        const SizedBox(height: 8),
+                        _buildAppBar(),
+                        const SizedBox(height: 20),
+                        _buildOnlineStatusCard(),
+                        const SizedBox(height: 16),
+                        _buildStatsRow(),
+                        const SizedBox(height: 24),
+                        _buildRecentActivityHeader(),
+                        const SizedBox(height: 12),
+                        _buildRecentActivityContent(),
+                        const SizedBox(height: 20),
+                        _buildMapSection(),
+                      ],
+                    ),
+                  ),
+                ),
+              );
+            },
           ),
         ),
       ),
@@ -896,7 +954,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
     final greeting = hour < 12
         ? loc.goodMorning
         : (hour < 17 ? loc.goodAfternoon : loc.goodEvening);
-
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -908,8 +965,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
                 color: AppColors.surfaceContainerHigh,
-                border: Border.all(
-                    color: AppColors.outlineVariant, width: 1.5),
+                border: Border.all(color: AppColors.outlineVariant, width: 1.5),
                 image: const DecorationImage(
                   image: AssetImage('assets/images/default_avatar.webp'),
                   fit: BoxFit.cover,
@@ -947,18 +1003,15 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════
   Widget _buildOnlineStatusCard() {
     final loc = AppLocalizations.of(context);
-
     final isBusy = _availabilityState == _AvailabilityState.busy;
     final isAvailable = _availabilityState == _AvailabilityState.available;
 
     final Color dotColor = isBusy
         ? AppColors.navOrange
         : (isAvailable ? AppColors.fleetGreen : AppColors.navOrange);
-
     final String title = isBusy
         ? loc.youreBusy
         : (isAvailable ? loc.youreAvailable : loc.youreOffline);
-
     final String subtitle = isBusy
         ? loc.completeDeliveryFirst
         : (!_gpsEnabled
@@ -975,8 +1028,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(16),
-        border:
-            Border.all(color: AppColors.outlineVariant.withOpacity(0.5)),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.5)),
         boxShadow: [
           BoxShadow(
             color: AppColors.primary.withOpacity(0.04),
@@ -1032,6 +1084,34 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     fontSize: 13,
                   ),
                 ),
+                // ═══════════════════════════════════════════════
+                // NEW: link row, only when busy + we have data
+                // ═══════════════════════════════════════════════
+                if (isBusy && _activeOrderData != null) ...[
+                  const SizedBox(height: 8),
+                  GestureDetector(
+                    onTap: _goToActiveDelivery,
+                    child: Row(
+                      mainAxisSize: MainAxisSize.min,
+                      children: [
+                        Text(
+                          loc.viewActiveDelivery,
+                          style: AppTypography.labelMd.copyWith(
+                            color: AppColors.navOrange,
+                            fontWeight: FontWeight.w600,
+                            fontSize: 13,
+                          ),
+                        ),
+                        const SizedBox(width: 4),
+                        const Icon(
+                          LucideIcons.arrow_right,
+                          size: 14,
+                          color: AppColors.navOrange,
+                        ),
+                      ],
+                    ),
+                  ),
+                ],
               ],
             ),
           ),
@@ -1048,9 +1128,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               child: AnimatedAlign(
                 duration: const Duration(milliseconds: 300),
                 curve: Curves.easeInOut,
-                alignment: switchIsOn
-                    ? Alignment.centerRight
-                    : Alignment.centerLeft,
+                alignment:
+                    switchIsOn ? Alignment.centerRight : Alignment.centerLeft,
                 child: Padding(
                   padding: const EdgeInsets.all(3),
                   child: Container(
@@ -1096,7 +1175,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════
   Widget _buildStatsRow() {
     final loc = AppLocalizations.of(context);
-
     return Row(
       children: [
         _buildStatCard(
@@ -1124,8 +1202,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   }) {
     return Expanded(
       child: Container(
-        padding:
-            const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
+        padding: const EdgeInsets.symmetric(vertical: 16, horizontal: 12),
         decoration: BoxDecoration(
           color: AppColors.surfaceContainerLowest,
           borderRadius: BorderRadius.circular(12),
@@ -1152,8 +1229,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     width: 48,
                     child: ClipRRect(
                       borderRadius: BorderRadius.circular(4),
-                      child:
-                          Container(color: AppColors.surfaceContainer),
+                      child: Container(color: AppColors.surfaceContainer),
                     ),
                   )
                 : Row(
@@ -1170,8 +1246,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                       ),
                       if (hasStar) ...[
                         const SizedBox(width: 4),
-                        const Icon(Icons.star,
-                            size: 16, color: Color(0xFFFFB800)),
+                        const Icon(Icons.star, size: 16, color: Color(0xFFFFB800)),
                       ],
                     ],
                   ),
@@ -1184,10 +1259,8 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════
   // RECENT ACTIVITY
   // ═══════════════════════════════════════════════════════════
-
   Widget _buildRecentActivityHeader() {
     final loc = AppLocalizations.of(context);
-
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1213,17 +1286,12 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   Widget _buildRecentActivityContent() {
     if (_ordersLoading) {
       return Column(
-        children: [
-          _buildActivitySkeleton(),
-          _buildActivitySkeleton(),
-        ],
+        children: [_buildActivitySkeleton(), _buildActivitySkeleton()],
       );
     }
-
     if (_recentOrders.isEmpty) {
       return _buildEmptyOrders();
     }
-
     return Column(
       children: _recentOrders.map((o) => _buildActivityCard(o)).toList(),
     );
@@ -1235,8 +1303,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
       ),
       child: Center(
         child: Column(
@@ -1275,8 +1342,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
       ),
       child: Column(
         children: [
@@ -1288,7 +1354,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
           ),
           const SizedBox(height: 10),
           _locationRow(
-            icon: LucideIcons.mapPin,
+            icon: LucideIcons.map_pin,
             iconColor: AppColors.error,
             label: 'Drop-off',
             address: order.dropoffAddress,
@@ -1408,8 +1474,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(12),
-        border:
-            Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1526,15 +1591,13 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
   // ═══════════════════════════════════════════════════════════
   Widget _buildMapSection() {
     final loc = AppLocalizations.of(context);
-
     return ClipRRect(
       borderRadius: BorderRadius.circular(16),
       child: Container(
         height: 220,
         decoration: BoxDecoration(
           borderRadius: BorderRadius.circular(16),
-          border: Border.all(
-              color: AppColors.outlineVariant.withOpacity(0.4)),
+          border: Border.all(color: AppColors.outlineVariant.withOpacity(0.4)),
         ),
         child: Stack(
           children: [
@@ -1547,8 +1610,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
               ),
               children: [
                 TileLayer(
-                  urlTemplate:
-                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.transitoo.driver',
                 ),
                 if (_currentPosition != null)
@@ -1602,7 +1664,7 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
                     mainAxisSize: MainAxisSize.min,
                     children: [
                       const Icon(
-                        LucideIcons.mapPinOff,
+                        LucideIcons.map_pin_off,
                         size: 32,
                         color: AppColors.navOrange,
                       ),
@@ -1666,7 +1728,6 @@ class _HomeScreenState extends State<HomeScreen> with TickerProviderStateMixin {
       _showGpsWarningDialog();
       return;
     }
-
     final position = await LocationService.getCurrentPosition();
     if (position != null) {
       final latLng = LatLng(position.latitude, position.longitude);

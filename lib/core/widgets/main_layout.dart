@@ -4,7 +4,7 @@
 // No solid background from Scaffold.bottomNavigationBar.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../services/request_manager.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
@@ -36,9 +36,10 @@ class MainLayout extends StatelessWidget {
       appBar: appBar,
       // ── NO bottomNavigationBar here — we overlay it in the Stack below
       body: Stack(
+        fit: StackFit.expand, // ← FIX: Force Stack to fill the Scaffold body
         children: [
-          // ── Main page content — scrolls all the way to the bottom edge
-          body,
+          // ── Main page content — explicitly fill the entire Stack area
+          Positioned.fill(child: body), // ← FIX: body always fills the Stack
           // ── Floating nav bar overlay — transparent background, content shows through
           Positioned(
             left: 0,
@@ -156,7 +157,7 @@ class MainLayout extends StatelessWidget {
                   color: Colors.white.withOpacity(0.1),
                   borderRadius: BorderRadius.circular(6),
                 ),
-                child: const Icon(LucideIcons.chevronUp,
+                child: const Icon(LucideIcons.chevron_up,
                     color: Colors.white, size: 18),
               ),
             ],

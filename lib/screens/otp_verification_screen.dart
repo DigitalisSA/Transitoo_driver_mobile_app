@@ -4,7 +4,7 @@ import 'dart:math' as math;
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 
 import '../core/l10n/app_localizations.dart';
 import '../core/services/auth_service.dart';
@@ -267,7 +267,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen>
         backgroundColor: Colors.transparent,
         elevation: 0,
         leading: IconButton(
-          icon: const Icon(LucideIcons.arrowLeft, color: AppColors.onSurface),
+          icon: const Icon(LucideIcons.arrow_left, color: AppColors.onSurface),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
@@ -298,7 +298,7 @@ class _OtpVerificationScreenState extends State<OtpVerificationScreen>
                         shape: BoxShape.circle,
                       ),
                       child: const Icon(
-                        LucideIcons.shieldCheck,
+                        LucideIcons.shield_check,
                         size: 34,
                         color: AppColors.deepNavy,
                       ),

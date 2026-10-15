@@ -3,7 +3,7 @@ import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/driver_request.dart';
 import '../services/location_service.dart';
 import '../theme/app_colors.dart';
@@ -168,7 +168,7 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
           height: 70,
           child: const _MapMarker(
             color: AppColors.navOrange,
-            icon: LucideIcons.mapPin,
+            icon: LucideIcons.map_pin,
             label: 'Pickup',
           ),
         ),
@@ -195,7 +195,7 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
         backgroundColor: AppColors.deepNavy,
         foregroundColor: Colors.white,
         leading: IconButton(
-          icon: const Icon(LucideIcons.arrowLeft, color: Colors.white),
+          icon: const Icon(LucideIcons.arrow_left, color: Colors.white),
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(

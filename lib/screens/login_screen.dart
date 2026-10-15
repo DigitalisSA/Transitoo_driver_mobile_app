@@ -1,6 +1,6 @@
 // lib/screens/login_screen.dart
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
@@ -200,7 +200,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   suffixIcon: IconButton(
                     icon: Icon(
                       _obscurePassword
-                          ? LucideIcons.eyeOff
+                          ? LucideIcons.eye_off
                           : LucideIcons.eye,
                       color: AppColors.outline,
                       size: 20,
@@ -230,7 +230,7 @@ class _LoginScreenState extends State<LoginScreen> {
                   mainAxisAlignment: MainAxisAlignment.center,
                   children: [
                     const Icon(
-                      LucideIcons.shieldCheck,
+                      LucideIcons.shield_check,
                       size: 14,
                       color: AppColors.outline,
                     ),

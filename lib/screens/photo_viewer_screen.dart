@@ -3,7 +3,7 @@
 // FIXED: Loads images with Authorization headers.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/services/auth_service.dart';
 import '../core/theme/app_colors.dart';
 import 'package:http/http.dart' as http;
@@ -171,7 +171,7 @@ class _AuthenticatedViewerImageState extends State<_AuthenticatedViewerImage> {
               mainAxisSize: MainAxisSize.min,
               children: [
                 Icon(
-                  LucideIcons.imageOff,
+                  LucideIcons.image_off,
                   color: Colors.white54,
                   size: 48,
                 ),

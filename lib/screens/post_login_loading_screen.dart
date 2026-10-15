@@ -1,7 +1,7 @@
 // lib/screens/post_login_loading_screen.dart
 import 'dart:async';
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/models/driver_request.dart';
 import '../core/services/auth_service.dart';
@@ -28,16 +28,15 @@ class _TaskItem {
     required this.label,
     required this.description,
     required this.icon,
-  })  : state = _TaskState.pending,
-        attempts = 0;
+  }) : state = _TaskState.pending,
+       attempts = 0;
 }
 
 class PostLoginLoadingScreen extends StatefulWidget {
   const PostLoginLoadingScreen({super.key});
 
   @override
-  State<PostLoginLoadingScreen> createState() =>
-      _PostLoginLoadingScreenState();
+  State<PostLoginLoadingScreen> createState() => _PostLoginLoadingScreenState();
 }
 
 class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
@@ -59,7 +58,7 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
     _TaskItem(
       label: 'Verify KYC Status',
       description: 'Checking your verification documents',
-      icon: LucideIcons.shieldCheck,
+      icon: LucideIcons.shield_check,
     ),
     _TaskItem(
       label: 'Connect Notifications',
@@ -144,7 +143,8 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
       });
 
       print(
-          '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt/$_maxRetries');
+        '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt/$_maxRetries',
+      );
 
       try {
         final result = await task();
@@ -152,14 +152,17 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
           if (!mounted) return null;
           setState(() => _tasks[taskIndex].state = _TaskState.success);
           print(
-              '[POST_LOGIN] "${_tasks[taskIndex].label}" succeeded on attempt $attempt');
+            '[POST_LOGIN] "${_tasks[taskIndex].label}" succeeded on attempt $attempt',
+          );
           return result;
         }
         print(
-            '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt unsuccessful: ${result['message']}');
+          '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt unsuccessful: ${result['message']}',
+        );
       } catch (e) {
         print(
-            '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt error: $e');
+          '[POST_LOGIN] "${_tasks[taskIndex].label}" attempt $attempt error: $e',
+        );
       }
 
       if (attempt < _maxRetries) await Future.delayed(_retryDelay);
@@ -171,7 +174,8 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
       _hasNetworkIssues = true;
     });
     print(
-        '[POST_LOGIN] "${_tasks[taskIndex].label}" FAILED after $_maxRetries attempts');
+      '[POST_LOGIN] "${_tasks[taskIndex].label}" FAILED after $_maxRetries attempts',
+    );
     return null;
   }
 
@@ -194,21 +198,70 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
 
     // Task 1
     await _retryTask(
-      task: () =>
-          DriverService.registerDevice(driverId: driverId, token: token),
+      task:
+          () => DriverService.registerDevice(driverId: driverId, token: token),
       taskIndex: 0,
     );
     if (!mounted) return;
 
-    // Task 2
-    final kycResult = await _retryTask(
-      task: () => KycService.checkKycStatus(driverId: driverId, token: token),
-      taskIndex: 1,
-    );
-    if (!mounted) return;
+    // Task 2 — KYC check (role-based endpoint)
+    // DRIVER_FREELANCE → TIAM only
+    // DRIVER           → TPS only
+    final roleName =
+        (await UserService.getRoleName() ?? 'DRIVER').toUpperCase();
+    final isFreelance = roleName == 'DRIVER_FREELANCE';
 
-    final hasDocs = kycResult?['hasDocuments'];
-    final needsKyc = kycResult != null && hasDocs == false;
+    print(
+      '[POST_LOGIN] Role: $roleName → KYC via ${isFreelance ? "TIAM" : "TPS"}',
+    );
+
+    bool needsKyc = false;
+
+    if (isFreelance) {
+      // ── DRIVER_FREELANCE: TIAM endpoint only ──
+      final tiamResult = await _retryTask(
+        task:
+            () => KycService.checkDriverApplicationKyc(
+              driverId: driverId,
+              token: token,
+            ),
+        taskIndex: 1,
+      );
+      if (!mounted) return;
+
+      if (tiamResult != null && tiamResult['success'] == true) {
+        final complete = tiamResult['complete'] == true;
+        final identityComplete = tiamResult['identityComplete'] == true;
+        needsKyc = !(complete && identityComplete);
+        print(
+          '[POST_LOGIN] TIAM KYC: complete=$complete, '
+          'identity_complete=$identityComplete → needsKyc=$needsKyc',
+        );
+      } else {
+        // TIAM failed after retries — require KYC
+        needsKyc = true;
+        print('[POST_LOGIN] TIAM KYC failed — defaulting to needsKyc=true');
+      }
+    } else {
+      // ── DRIVER: TPS (profiler) endpoint only ──
+      final kycResult = await _retryTask(
+        task: () => KycService.checkKycStatus(driverId: driverId, token: token),
+        taskIndex: 1,
+      );
+      if (!mounted) return;
+
+      if (kycResult != null && kycResult['success'] == true) {
+        final hasDocs = kycResult['hasDocuments'];
+        needsKyc = hasDocs == false;
+        print(
+          '[POST_LOGIN] TPS KYC: hasDocuments=$hasDocs → needsKyc=$needsKyc',
+        );
+      } else {
+        // TPS failed after retries — require KYC
+        needsKyc = true;
+        print('[POST_LOGIN] TPS KYC failed — defaulting to needsKyc=true');
+      }
+    }
 
     if (needsKyc) {
       print('[POST_LOGIN] KYC documents required — navigating to upload');
@@ -220,6 +273,8 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
       );
       return;
     }
+
+    // … continue with Task 3 (notifications) as before
 
     // Task 3
     if (!mounted) return;
@@ -273,9 +328,9 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
 
   void _navigateToHome() {
     if (!mounted) return;
-    Navigator.of(context).pushReplacement(
-      MaterialPageRoute(builder: (_) => const HomeScreen()),
-    );
+    Navigator.of(
+      context,
+    ).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
   }
 
   void _showNetworkWarning() {
@@ -284,61 +339,62 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder: (ctx) => AlertDialog(
-        shape: RoundedRectangleBorder(
-          borderRadius: BorderRadius.circular(20),
-        ),
-        icon: Container(
-          width: 56,
-          height: 56,
-          decoration: BoxDecoration(
-            color: AppColors.navOrange.withOpacity(0.12),
-            shape: BoxShape.circle,
-          ),
-          child: const Icon(
-            LucideIcons.wifiOff,
-            size: 28,
-            color: AppColors.navOrange,
-          ),
-        ),
-        title: Text(
-          loc.connectionIssues,
-          style: AppTypography.headlineMd,
-          textAlign: TextAlign.center,
-        ),
-        content: Text(
-          loc.connectionIssuesMessage(_maxRetries),
-          style: AppTypography.bodySm.copyWith(
-            color: AppColors.onSurfaceVariant,
-            height: 1.5,
-          ),
-          textAlign: TextAlign.center,
-        ),
-        actionsAlignment: MainAxisAlignment.center,
-        actions: [
-          SizedBox(
-            width: double.infinity,
-            child: ElevatedButton(
-              onPressed: () {
-                Navigator.of(ctx).pop();
-                _navigateToHome();
-              },
-              style: ElevatedButton.styleFrom(
-                backgroundColor: AppColors.deepNavy,
-                foregroundColor: Colors.white,
-                shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(14),
-                ),
-                padding: const EdgeInsets.symmetric(vertical: 14),
+      builder:
+          (ctx) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(20),
+            ),
+            icon: Container(
+              width: 56,
+              height: 56,
+              decoration: BoxDecoration(
+                color: AppColors.navOrange.withOpacity(0.12),
+                shape: BoxShape.circle,
               ),
-              child: Text(
-                loc.continueToApp,
-                style: AppTypography.labelLg.copyWith(color: Colors.white),
+              child: const Icon(
+                LucideIcons.wifi_off,
+                size: 28,
+                color: AppColors.navOrange,
               ),
             ),
+            title: Text(
+              loc.connectionIssues,
+              style: AppTypography.headlineMd,
+              textAlign: TextAlign.center,
+            ),
+            content: Text(
+              loc.connectionIssuesMessage(_maxRetries),
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+                height: 1.5,
+              ),
+              textAlign: TextAlign.center,
+            ),
+            actionsAlignment: MainAxisAlignment.center,
+            actions: [
+              SizedBox(
+                width: double.infinity,
+                child: ElevatedButton(
+                  onPressed: () {
+                    Navigator.of(ctx).pop();
+                    _navigateToHome();
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.deepNavy,
+                    foregroundColor: Colors.white,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(14),
+                    ),
+                    padding: const EdgeInsets.symmetric(vertical: 14),
+                  ),
+                  child: Text(
+                    loc.continueToApp,
+                    style: AppTypography.labelLg.copyWith(color: Colors.white),
+                  ),
+                ),
+              ),
+            ],
           ),
-        ],
-      ),
     );
   }
 
@@ -393,7 +449,7 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
                     child: Row(
                       children: [
                         const Icon(
-                          LucideIcons.alertTriangle,
+                          LucideIcons.triangle_alert,
                           size: 18,
                           color: AppColors.navOrange,
                         ),
@@ -478,9 +534,10 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
                 style: AppTypography.labelLg.copyWith(
                   fontSize: 13,
                   color: _labelColor(task.state),
-                  decoration: task.state == _TaskState.skipped
-                      ? TextDecoration.lineThrough
-                      : null,
+                  decoration:
+                      task.state == _TaskState.skipped
+                          ? TextDecoration.lineThrough
+                          : null,
                 ),
               ),
               const SizedBox(height: 2),
@@ -569,8 +626,11 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
             shape: BoxShape.circle,
             color: AppColors.fleetGreen.withOpacity(0.12),
           ),
-          child: const Icon(LucideIcons.check,
-              size: 16, color: AppColors.fleetGreen),
+          child: const Icon(
+            LucideIcons.check,
+            size: 16,
+            color: AppColors.fleetGreen,
+          ),
         );
       case _TaskState.failed:
         return Container(
@@ -580,8 +640,7 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
             shape: BoxShape.circle,
             color: AppColors.error.withOpacity(0.1),
           ),
-          child:
-              const Icon(LucideIcons.x, size: 16, color: AppColors.error),
+          child: const Icon(LucideIcons.x, size: 16, color: AppColors.error),
         );
       case _TaskState.skipped:
         return Container(
@@ -591,8 +650,11 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
             shape: BoxShape.circle,
             color: AppColors.surfaceContainer,
           ),
-          child: const Icon(LucideIcons.minus,
-              size: 16, color: AppColors.outline),
+          child: const Icon(
+            LucideIcons.minus,
+            size: 16,
+            color: AppColors.outline,
+          ),
         );
     }
   }

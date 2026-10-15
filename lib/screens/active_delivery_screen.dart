@@ -1,4 +1,21 @@
 // lib/screens/active_delivery_screen.dart
+//
+// SIMPLIFIED DELIVERY FLOW (TOS-only):
+//
+//   Accept ─▶ Heading to Pickup
+//             │  GPS geofence (≤ 150 m + accuracy) → AUTO "At Pickup"
+//             ▼  (no backend call — TDS /trip/start is GONE)
+//           [Confirm Package Pickup] → TOS PATCH /api/orders/{orderId}/pickup
+//             ▼
+//           Heading to Drop-off
+//             │  GPS geofence → AUTO "At Drop-off" (+ client notified via TNOT)
+//             ▼  (no backend call — TDS /trip/finish is GONE)
+//           [Complete Delivery] → TOS PATCH /api/orders/{orderId}/deliver
+//             ▼
+//           Delivered → Back to Home
+//
+// Buttons: Call Client (opens dialer, number pre-typed) + ONE status button
+// per phase. The old "Mark arrived at pickup/dropoff" buttons are removed.
 import 'dart:async';
 import 'package:driver_app/core/models/driver_request.dart';
 import 'package:driver_app/core/models/order_details.dart';
@@ -9,12 +26,14 @@ import 'package:driver_app/core/services/route_service.dart';
 import 'package:driver_app/core/theme/app_colors.dart';
 import 'package:driver_app/core/theme/app_typography.dart';
 import 'package:driver_app/core/utils/currency_formatter.dart';
+import 'package:driver_app/core/services/user_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:driver_app/core/services/trip_service.dart';
 import 'package:url_launcher/url_launcher.dart';
 
 class ActiveDeliveryScreen extends StatefulWidget {
@@ -29,10 +48,10 @@ class ActiveDeliveryScreen extends StatefulWidget {
 enum _DeliveryPhase {
   accepted,
   headingToPickup,
-  atPickup,
+  atPickup, // ← set AUTOMATICALLY by the GPS geofence
   pickedUp,
   headingToDropoff,
-  atDropoff,
+  atDropoff, // ← set AUTOMATICALLY by the GPS geofence
   delivered,
 }
 
@@ -59,6 +78,19 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
   LatLng? _routeDestination;
   RouteResult? _lastRouteResult;
 
+  // ── Driver identity — only used for TNOT notification metadata ──
+  String? _driverId; // decoded from the driver JWT
+  String? _driverName; // real driver name for notification templates
+
+  bool _isSubmittingAction = false;
+  bool _isOrderCancelled = false;
+  double _gpsAccuracyM = 25; // sane default until the first GPS fix
+  double? _distanceToPickupM;
+  double? _distanceToDropoffM;
+
+  /// Geofence radius for pickup/drop-off zones (matches backend radius_m: 150).
+  static const double _kArrivalRadiusM = 150;
+
   // Yaoundé fallback center (always valid).
   static final LatLng _kDefaultCenter = LatLng(3.8480, 11.5021);
 
@@ -80,6 +112,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     _phase = _DeliveryPhase.headingToPickup;
     _initLocation();
     _fetchOrderDetails();
+    _loadDriverId();
   }
 
   @override
@@ -87,6 +120,80 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     _positionStream?.cancel();
     _sheetController.dispose();
     super.dispose();
+  }
+
+  double _sanitizeAccuracy(double? accuracy) {
+    if (accuracy == null || !accuracy.isFinite || accuracy < 0) return 25;
+    // Cap so GPS drift can't widen the geofence absurdly.
+    return accuracy.clamp(0.0, 100.0).toDouble();
+  }
+
+  void _updateArrivalDistances() {
+    final cur = _safeLatLng(_currentPosition);
+    final pickup = _effectivePickup;
+    final dropoff = _effectiveDropoff;
+    _distanceToPickupM =
+        (cur != null && _isValidLatLng(pickup))
+            ? const Distance().as(LengthUnit.Meter, cur, pickup!)
+            : null;
+    _distanceToDropoffM =
+        (cur != null && _isValidLatLng(dropoff))
+            ? const Distance().as(LengthUnit.Meter, cur, dropoff!)
+            : null;
+  }
+
+  /// Fail-open: if distance can't be computed, never trap the driver.
+  bool _isInsideArrivalZone(double? distanceM) {
+    if (distanceM == null) return true;
+    return distanceM <= _kArrivalRadiusM + _gpsAccuracyM;
+  }
+
+  bool get _canConfirmPickupArrival => _isInsideArrivalZone(_distanceToPickupM);
+  bool get _canConfirmDropoffArrival =>
+      _isInsideArrivalZone(_distanceToDropoffM);
+
+  String _formatDistanceM(double m) =>
+      m < 1000 ? '${m.round()} m' : '${(m / 1000).toStringAsFixed(1)} km';
+
+  // ═══════════════════════════════════════════════════════════
+  // AUTO ARRIVAL — replaces TDS /trip/start & /trip/finish.
+  // The GPS geofence marks arrival automatically: NO backend call.
+  // Called after every distance recomputation (first fix, stream tick,
+  // and once order coordinates are known).
+  // ═══════════════════════════════════════════════════════════
+  void _checkAutoArrival() {
+    if (!mounted || _isOrderCancelled) return;
+    switch (_phase) {
+      case _DeliveryPhase.accepted:
+      case _DeliveryPhase.headingToPickup:
+        if (_canConfirmPickupArrival) {
+          print(
+            '[ActiveDeliveryScreen] AUTO arrival at PICKUP zone '
+            '(${_formatDistanceM(_distanceToPickupM ?? 0)} from target)',
+          );
+          HapticFeedback.mediumImpact();
+          _transitionPhase(_DeliveryPhase.atPickup);
+          _showActionSnack('You have arrived at the pickup point');
+        }
+        break;
+
+      case _DeliveryPhase.pickedUp:
+      case _DeliveryPhase.headingToDropoff:
+        if (_canConfirmDropoffArrival) {
+          print(
+            '[ActiveDeliveryScreen] AUTO arrival at DROP-OFF zone '
+            '(${_formatDistanceM(_distanceToDropoffM ?? 0)} from target)',
+          );
+          HapticFeedback.mediumImpact();
+          _transitionPhase(_DeliveryPhase.atDropoff);
+          _showActionSnack('You have arrived at the drop-off point');
+          _notifyDriverArrivedAtDropoff(); // best-effort client notification
+        }
+        break;
+
+      default:
+        break; // atPickup / atDropoff / delivered — nothing to auto-advance
+    }
   }
 
   // ─────────────────────────────────────────────────────────────
@@ -128,6 +235,25 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
       (a.latitude - b.latitude).abs() < 0.00001 &&
       (a.longitude - b.longitude).abs() < 0.00001;
 
+  // get driver identity (id from JWT + display name from saved user data)
+  Future<void> _loadDriverId() async {
+    final token = await AuthService.getToken();
+    final id =
+        (token != null && token.isNotEmpty)
+            ? TripService.extractDriverIdFromToken(token)
+            : null;
+
+    // real driver name → {{driver_name}} in TNOT templates
+    final name = (await UserService.getFullName())?.trim();
+
+    print('[ActiveDeliveryScreen] driverId => $id | driverName => $name');
+    if (!mounted) return;
+    setState(() {
+      if (id != null && id.isNotEmpty) _driverId = id;
+      if (name != null && name.isNotEmpty) _driverName = name;
+    });
+  }
+
   // ─────────────────────────────────────────────────────────────
   // LOCATION / ORDER
   // ─────────────────────────────────────────────────────────────
@@ -137,13 +263,21 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
       final position = await LocationService.getCurrentPosition();
       if (!mounted) return;
 
-      final latLng = _safeLatLng(LocationService.toLatLng(position));
-      if (latLng != null) {
-        setState(() => _currentPosition = latLng);
-        WidgetsBinding.instance.addPostFrameCallback((_) {
-          _fitMapToDelivery(force: true);
-          _fetchRoute();
-        });
+      // getCurrentPosition() may return null (no fix / permission).
+      if (position != null) {
+        final latLng = _safeLatLng(LocationService.toLatLng(position));
+        if (latLng != null) {
+          setState(() {
+            _currentPosition = latLng;
+            _gpsAccuracyM = _sanitizeAccuracy(position.accuracy);
+            _updateArrivalDistances();
+          });
+          _checkAutoArrival(); // ← may already be inside the pickup zone
+          WidgetsBinding.instance.addPostFrameCallback((_) {
+            _fitMapToDelivery(force: true);
+            _fetchRoute();
+          });
+        }
       }
 
       _positionStream = LocationService.getPositionStream().listen((pos) {
@@ -151,7 +285,12 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
         if (!mounted || latLng == null) return;
 
         final oldPos = _currentPosition;
-        setState(() => _currentPosition = latLng);
+        setState(() {
+          _currentPosition = latLng;
+          _gpsAccuracyM = _sanitizeAccuracy(pos.accuracy);
+          _updateArrivalDistances();
+        });
+        _checkAutoArrival(); // ← geofence marks arrival automatically
 
         if (oldPos != null) {
           final distance = const Distance().as(
@@ -198,6 +337,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
           final apiPhase = _phaseFromApiStatus(details.status);
           if (apiPhase != null) _phase = apiPhase;
         });
+        _updateArrivalDistances(); // order coords now known
+        _checkAutoArrival(); // ← driver may already be at the pickup point
 
         WidgetsBinding.instance.addPostFrameCallback((_) {
           _fitMapToDelivery(force: true);
@@ -222,6 +363,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
         return _DeliveryPhase.atPickup;
       case 'PICKED_UP':
         return _DeliveryPhase.pickedUp;
+      case 'IN_PROGRESS': // actual TOS status after /pickup
+        return _DeliveryPhase.headingToDropoff;
       case 'IN_TRANSIT':
         return _DeliveryPhase.headingToDropoff;
       case 'ARRIVED_DESTINATION':
@@ -277,11 +420,13 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
   }
 
   String get _dropoffSubtitle {
-    final parts =
-        [widget.request.dropoffAddressStreet, widget.request.dropoffAddressCity]
-            .where((e) => e != null && e.trim().isNotEmpty)
-            .cast<String>()
-            .toList();
+    final parts = [
+      widget.request.dropoffAddressStreet,
+      widget.request.dropoffAddressCity,
+    ]
+        .where((e) => e != null && e.trim().isNotEmpty)
+        .cast<String>()
+        .toList();
     return parts.isEmpty
         ? (widget.request.deliveryLocation.isNotEmpty
             ? widget.request.deliveryLocation
@@ -319,15 +464,17 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
       case _DeliveryPhase.accepted:
         return 0;
       case _DeliveryPhase.headingToPickup:
+        return 1; // travelling → "To Pickup" is the current task
       case _DeliveryPhase.atPickup:
-        return 1;
+        return 2; // arrived → "To Pickup" gets ✓, "Picked Up" becomes active
       case _DeliveryPhase.pickedUp:
-        return 2;
+        return 3; // "Picked Up" gets ✓, "To Drop-off" becomes active
       case _DeliveryPhase.headingToDropoff:
+        return 3; // travelling → "To Drop-off" is the current task
       case _DeliveryPhase.atDropoff:
-        return 3;
+        return 4; // arrived → "To Drop-off" gets ✓, "Delivered" becomes active
       case _DeliveryPhase.delivered:
-        return 4;
+        return _steps.length; // beyond last index → every step renders ✓
     }
   }
 
@@ -548,58 +695,87 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
   }
 
   // ─────────────────────────────────────────────────────────────
-  // ACTIONS
+  // CALL CLIENT — replaces the old Chat button.
+  // Opens the phone dialer with the client's number ALREADY TYPED IN
+  // (url_launcher "tel:" + CALL_PHONE permission in the AndroidManifest).
   // ─────────────────────────────────────────────────────────────
-
   Future<void> _callClient() async {
-    final phone = widget.request.clientPhone.trim();
-
-    if (phone.isEmpty || phone == 'N/A') {
-      if (!mounted) return;
-      ScaffoldMessenger.of(context).showSnackBar(
-        const SnackBar(content: Text('No phone number available')),
-      );
+    final rawPhone = widget.request.clientPhone.trim();
+    if (rawPhone.isEmpty || rawPhone == 'N/A') {
+      _showActionSnack('No client phone number for this delivery.', error: true);
       return;
     }
 
-    // Clean the number: keep only digits, +, and spaces
-    final cleanPhone = phone.replaceAll(RegExp(r'[^\d+\s]'), '').trim();
-
+    // Keep only digits and the leading + — spaces/symbols break tel: URIs.
+    final cleanPhone = rawPhone.replaceAll(RegExp(r'[^+0-9]'), '');
     final uri = Uri(scheme: 'tel', path: cleanPhone);
+    print('[ActiveDeliveryScreen] _callClient → $uri');
 
     try {
       final launched = await launchUrl(
         uri,
         mode: LaunchMode.externalApplication,
       );
-      print('[ActiveDeliveryScreen] _callClient launched=$launched uri=$uri');
-
       if (!launched && mounted) {
-        ScaffoldMessenger.of(context).showSnackBar(
-          const SnackBar(content: Text('Could not open phone app')),
-        );
+        _showActionSnack('Could not open the phone dialer.', error: true);
       }
     } catch (e) {
       print('[ActiveDeliveryScreen] _callClient error => $e');
       if (mounted) {
-        ScaffoldMessenger.of(
-          context,
-        ).showSnackBar(SnackBar(content: Text('Error opening dialer: $e')));
+        _showActionSnack('Could not open the phone dialer.', error: true);
       }
     }
+  }
+
+  String get _clientInitials {
+    final parts = widget.request.clientName.trim().split(RegExp(r'\s+'));
+    if (parts.isEmpty || parts.first.isEmpty) return '?';
+    return parts
+        .take(2)
+        .map((p) => p.isNotEmpty ? p[0].toUpperCase() : '')
+        .join();
   }
 
   void _openNavigation() => ScaffoldMessenger.of(
     context,
   ).showSnackBar(const SnackBar(content: Text('Open external navigation')));
 
-  void _openChat() => ScaffoldMessenger.of(
-    context,
-  ).showSnackBar(const SnackBar(content: Text('Chat coming soon')));
+  void _reportIssue() => _showCancelDeliverySheet();
 
-  void _reportIssue() => ScaffoldMessenger.of(context).showSnackBar(
-    const SnackBar(content: Text('Report issue flow coming soon')),
-  );
+  void _showCancelDeliverySheet() {
+    if (_phase == _DeliveryPhase.delivered || _isOrderCancelled) return;
+    HapticFeedback.mediumImpact();
+    showModalBottomSheet(
+      context: context,
+      isScrollControlled: true,
+      backgroundColor: Colors.transparent,
+      isDismissible: false,
+      builder:
+          (_) => _CancelDeliverySheet(
+            orderId: widget.request.requestId,
+            onCancelled: _onDeliveryCancelled,
+          ),
+    );
+  }
+
+  Future<void> _onDeliveryCancelled(DriverCancellationReason reason) async {
+    final token = await AuthService.getToken();
+    if (!mounted) return;
+    setState(() => _isOrderCancelled = true);
+    _showActionSnack('Delivery cancelled — the client has been notified');
+    _notifyTripEvent(
+      event: 'ORDER_CANCELLED_BY_DRIVER',
+      templateName: 'order_cancelled',
+      title: 'Your delivery has been cancelled',
+      message:
+          'Your delivery was cancelled by the driver. Reason: ${reason.label}',
+      templateVariables: {..._baseTemplateVars, 'reason': reason.label},
+      token: token,
+    );
+    Future.delayed(const Duration(milliseconds: 900), () {
+      if (mounted) Navigator.of(context).maybePop();
+    });
+  }
 
   void _centerOnUser() {
     if (_isValidLatLng(_currentPosition)) {
@@ -619,7 +795,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
               children: [
                 ListTile(
                   leading: const Icon(
-                    LucideIcons.alertTriangle,
+                    LucideIcons.triangle_alert,
                     color: AppColors.error,
                   ),
                   title: const Text('Report an Issue'),
@@ -639,25 +815,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     );
   }
 
-  void _advancePhase() {
-    setState(() {
-      switch (_phase) {
-        case _DeliveryPhase.accepted:
-          _phase = _DeliveryPhase.headingToPickup;
-        case _DeliveryPhase.headingToPickup:
-          _phase = _DeliveryPhase.atPickup;
-        case _DeliveryPhase.atPickup:
-          _phase = _DeliveryPhase.pickedUp;
-        case _DeliveryPhase.pickedUp:
-          _phase = _DeliveryPhase.headingToDropoff;
-        case _DeliveryPhase.headingToDropoff:
-          _phase = _DeliveryPhase.atDropoff;
-        case _DeliveryPhase.atDropoff:
-          _phase = _DeliveryPhase.delivered;
-        case _DeliveryPhase.delivered:
-          Navigator.of(context).maybePop();
-      }
-    });
+  void _transitionPhase(_DeliveryPhase next) {
+    setState(() => _phase = next);
     _routeOrigin = null;
     _fetchedRoutePoints = [];
     WidgetsBinding.instance.addPostFrameCallback((_) {
@@ -666,9 +825,250 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     });
   }
 
+  // ═══════════════════════════════════════════════════════════
+  // ORDER ACTIONS — the ONLY two backend status calls left:
+  //   TOS PATCH /api/orders/{orderId}/pickup
+  //   TOS PATCH /api/orders/{orderId}/deliver
+  // (arrival is automatic via the geofence — see _checkAutoArrival)
+  // ═══════════════════════════════════════════════════════════
+
+  Future<void> _submitOrderAction(Future<void> Function() action) async {
+    if (_isSubmittingAction) return;
+    setState(() => _isSubmittingAction = true);
+    try {
+      await action();
+    } catch (e, st) {
+      print('[ActiveDeliveryScreen] order action error => $e\n$st');
+      if (mounted) {
+        _showActionSnack(
+          'Something went wrong. Please try again.',
+          error: true,
+        );
+      }
+    } finally {
+      if (mounted) setState(() => _isSubmittingAction = false);
+    }
+  }
+
+  Future<String?> _requireToken() async {
+    final token = await AuthService.getToken();
+    if (token == null || token.isEmpty) {
+      if (mounted) {
+        _showActionSnack(
+          'Authentication required. Please sign in again.',
+          error: true,
+        );
+      }
+      return null;
+    }
+    return token;
+  }
+
+  /// BUTTON 1 — "Confirm Package Pickup" → TOS /orders/{orderId}/pickup
+  /// (arrival at the pickup was already marked automatically by the geofence)
+  Future<void> _confirmPickup() {
+    return _submitOrderAction(() async {
+      final token = await _requireToken();
+      if (token == null) return;
+
+      final result = await TripService.confirmPickup(
+        orderId: widget.request.requestId, // ← TOS: ORDER id
+        token: token,
+      );
+
+      if (!mounted) return;
+      if (!result.success) {
+        _showActionSnack(
+          result.message ?? 'Could not confirm the pickup.',
+          error: true,
+        );
+        return;
+      }
+
+      _showActionSnack(result.message ?? 'Package picked up');
+      _notifyTripEvent(
+        event: 'PACKAGE_PICKED_UP',
+        templateName: 'order_pickup',
+        title: 'Your package has been picked up',
+        message: 'Your driver has collected your package and is on the way.',
+        templateVariables: {
+          ..._baseTemplateVars,
+          'pickup_address': _pickupTitle,
+          'dropoff_address': _dropoffTitle,
+          'estimated_arrival':
+              _effectiveDuration != null
+                  ? '${_effectiveDuration!.round()} min'
+                  : 'soon',
+        },
+        token: token,
+      );
+      _transitionPhase(_DeliveryPhase.headingToDropoff);
+    });
+  }
+
+  /// BUTTON 2 — "Complete Delivery" → TOS /orders/{orderId}/deliver
+  /// (arrival at the drop-off was already marked automatically by the geofence)
+  Future<void> _confirmDelivered() {
+    return _submitOrderAction(() async {
+      final token = await _requireToken();
+      if (token == null) return;
+
+      final result = await TripService.confirmDelivered(
+        orderId: widget.request.requestId, // ← TOS: ORDER id
+        token: token,
+      );
+
+      if (!mounted) return;
+      if (!result.success) {
+        _showActionSnack(
+          result.message ?? 'Could not mark the package delivered.',
+          error: true,
+        );
+        return;
+      }
+
+      _showActionSnack(result.message ?? 'Delivery completed');
+      _notifyTripEvent(
+        event: 'PACKAGE_DELIVERED',
+        templateName: 'order_delivered',
+        title: 'Your package has been delivered',
+        message: 'Thank you for choosing Transitoo.',
+        templateVariables: {
+          ..._baseTemplateVars,
+          'dropoff_address': _dropoffTitle,
+        },
+        token: token,
+      );
+      _transitionPhase(_DeliveryPhase.delivered);
+    });
+  }
+
+  /// Best-effort client notification when the geofence auto-marks arrival
+  /// at the drop-off (previously attached to TDS /trip/finish).
+  Future<void> _notifyDriverArrivedAtDropoff() async {
+    final token = await AuthService.getToken();
+    _notifyTripEvent(
+      event: 'DRIVER_ARRIVED_AT_DROPOFF',
+      templateName: 'order_dropoff',
+      title: 'Your driver has arrived at the drop-off point',
+      message: 'Please receive your package.',
+      templateVariables: {
+        ..._baseTemplateVars,
+        'dropoff_address': _dropoffTitle,
+      },
+      token: token,
+    );
+  }
+
+  String get _driverDisplayName =>
+      (_driverName?.trim().isNotEmpty == true)
+          ? _driverName!.trim()
+          : 'Your Transitoo driver';
+
+  Map<String, String> get _baseTemplateVars => {
+    'driver_name': _driverDisplayName,
+    'platformName': 'Transitoo',
+    'year': DateTime.now().year.toString(),
+  };
+
+  void _notifyTripEvent({
+    required String event,
+    required String templateName,
+    required String title,
+    required String message,
+    required Map<String, String> templateVariables,
+    String? token,
+  }) {
+    TripService.notifyClientEvent(
+      orderId: widget.request.requestId,
+      driverId: _driverId,
+      clientId: _orderDetails?.clientId,
+      event: event,
+      templateName: templateName,
+      title: title,
+      message: message,
+      templateVariables: templateVariables,
+      token: token,
+    );
+  }
+
+  void _showActionSnack(String message, {bool error = false}) {
+    ScaffoldMessenger.of(context)
+      ..hideCurrentSnackBar()
+      ..showSnackBar(
+        SnackBar(
+          content: Row(
+            children: [
+              Icon(
+                error ? LucideIcons.circle_alert : LucideIcons.circle_check,
+                color: Colors.white,
+                size: 18,
+              ),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Text(
+                  message,
+                  style: AppTypography.bodySm.copyWith(color: Colors.white),
+                ),
+              ),
+            ],
+          ),
+          backgroundColor: error ? AppColors.error : AppColors.fleetGreen,
+          behavior: SnackBarBehavior.floating,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(12),
+          ),
+          margin: const EdgeInsets.all(16),
+          duration: Duration(seconds: error ? 4 : 3),
+        ),
+      );
+  }
+
   // ─────────────────────────────────────────────────────────────
   // HELPERS
   // ─────────────────────────────────────────────────────────────
+
+  String? get _arrivalHintText {
+    switch (_phase) {
+      case _DeliveryPhase.accepted:
+      case _DeliveryPhase.headingToPickup:
+        final d = _distanceToPickupM;
+        if (d == null) {
+          return 'Head to the pickup point — arrival is detected automatically';
+        }
+        if (_canConfirmPickupArrival) {
+          return 'You are at the pickup point — confirm once you have the package';
+        }
+        return 'Get closer to the pickup point • ${_formatDistanceM(d)} away';
+      case _DeliveryPhase.atPickup:
+        return 'Got the package? Tap "Confirm Package Pickup"';
+      case _DeliveryPhase.pickedUp:
+      case _DeliveryPhase.headingToDropoff:
+        final d = _distanceToDropoffM;
+        if (d == null) {
+          return 'Head to the drop-off point — arrival is detected automatically';
+        }
+        if (_canConfirmDropoffArrival) {
+          return 'You are at the drop-off point — hand over the package';
+        }
+        return 'Get closer to the drop-off point • ${_formatDistanceM(d)} away';
+      case _DeliveryPhase.atDropoff:
+        return 'Hand over the package, then tap "Complete Delivery"';
+      case _DeliveryPhase.delivered:
+        return null;
+    }
+  }
+
+  Color get _arrivalHintColor {
+    final inRange = switch (_phase) {
+      _DeliveryPhase.accepted ||
+      _DeliveryPhase.headingToPickup => _canConfirmPickupArrival,
+      _DeliveryPhase.pickedUp ||
+      _DeliveryPhase.headingToDropoff => _canConfirmDropoffArrival,
+      _ => true,
+    };
+    return inRange ? AppColors.onSurfaceVariant : AppColors.navOrange;
+  }
 
   double? _parseAmount(String? raw) {
     if (raw == null) return null;
@@ -696,7 +1096,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     final hPad = isNarrow ? 12.0 : 16.0;
 
     return PopScope(
-      canPop: _phase == _DeliveryPhase.delivered,
+      canPop: _phase == _DeliveryPhase.delivered || _isOrderCancelled,
       child: Scaffold(
         backgroundColor: AppColors.background,
         body: Stack(
@@ -720,8 +1120,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
                   ),
                   const SizedBox(height: 8),
                   _mapCircleButton(
-                    icon: LucideIcons.barChart3,
-                    onTap: () => print('[ActiveDeliveryScreen] stats'),
+                    icon: LucideIcons.chart_bar_stacked,
+                    onTap: _showMoreOptions,
                   ),
                 ],
               ),
@@ -757,12 +1157,6 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     final cur = _safeLatLng(_currentPosition);
     final routePoints = _routePoints;
 
-    print(
-      '[ActiveDeliveryScreen] _buildMap => '
-      'pickup=$pickup dropoff=$dropoff current=$cur '
-      'route=${routePoints.length} pts',
-    );
-
     final List<Polyline> polylines = [];
     if (routePoints.length >= 2) {
       polylines.addAll([
@@ -791,12 +1185,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
           width: 160,
           height: 92,
           alignment: Alignment.topCenter,
-          child: _mapLabel(
-            'Pickup',
-            
-            LucideIcons.package,
-            AppColors.navOrange,
-          ),
+          child: _mapLabel('Pickup', LucideIcons.package, AppColors.navOrange),
         ),
       );
     }
@@ -807,12 +1196,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
           width: 160,
           height: 92,
           alignment: Alignment.topCenter,
-          child: _mapLabel(
-            'Drop-off',
-           
-            LucideIcons.mapPin,
-            AppColors.error,
-          ),
+          child: _mapLabel('Drop-off', LucideIcons.map_pin, AppColors.error),
         ),
       );
     }
@@ -921,69 +1305,54 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     );
   }
 
-  Widget _mapLabel(String badge, IconData icon, Color color) =>
-      Column(
-        mainAxisSize: MainAxisSize.min,
-        children: [
-          Container(
-            padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-            decoration: BoxDecoration(
-              color: Colors.white,
-              borderRadius: BorderRadius.circular(14),
-              boxShadow: [
-                BoxShadow(
-                  color: Colors.black.withValues(alpha: 0.12),
-                  blurRadius: 10,
-                  offset: const Offset(0, 3),
-                ),
-              ],
+  Widget _mapLabel(String badge, IconData icon, Color color) => Column(
+    mainAxisSize: MainAxisSize.min,
+    children: [
+      Container(
+        padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
+        decoration: BoxDecoration(
+          color: Colors.white,
+          borderRadius: BorderRadius.circular(14),
+          boxShadow: [
+            BoxShadow(
+              color: Colors.black.withValues(alpha: 0.12),
+              blurRadius: 10,
+              offset: const Offset(0, 3),
             ),
-            child: IntrinsicWidth(
-              child: Column(
+          ],
+        ),
+        child: IntrinsicWidth(
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Row(
                 mainAxisSize: MainAxisSize.min,
                 children: [
-                  Row(
-                    mainAxisSize: MainAxisSize.min,
-                    children: [
-                      Icon(icon, size: 14, color: color),
-                      const SizedBox(width: 6),
-                      Text(
-                        badge,
-                        style: AppTypography.labelSm.copyWith(
-                          color: color,
-                          fontWeight: FontWeight.w700,
-                        ),
-                      ),
-                    ],
-                  ),
-                  const SizedBox(height: 4),
-                  ConstrainedBox(
-                    constraints: const BoxConstraints(maxWidth: 130),
-                    // child: Text(
-                    //   title,
-                    //   maxLines: 2,
-                    //   overflow: TextOverflow.ellipsis,
-                    //   textAlign: TextAlign.center,
-                    //   style: AppTypography.bodySm.copyWith(
-                    //     color: AppColors.onSurface,
-                    //     fontWeight: FontWeight.w600,
-                    //   ),
-                    // ),
+                  Icon(icon, size: 14, color: color),
+                  const SizedBox(width: 6),
+                  Text(
+                    badge,
+                    style: AppTypography.labelSm.copyWith(
+                      color: color,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ],
               ),
-            ),
+            ],
           ),
-          Container(
-            width: 3,
-            height: 10,
-            decoration: BoxDecoration(
-              color: color,
-              borderRadius: BorderRadius.circular(2),
-            ),
-          ),
-        ],
-      );
+        ),
+      ),
+      Container(
+        width: 3,
+        height: 10,
+        decoration: BoxDecoration(
+          color: color,
+          borderRadius: BorderRadius.circular(2),
+        ),
+      ),
+    ],
+  );
 
   Widget _buildRouteChip() {
     final minutes = _effectiveDuration?.round();
@@ -1091,6 +1460,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
     ),
   );
 
+  // ─────────────────────────────────────────────────────────────
+  // TOP CARD — delivery id, live status, step indicator
+  // ─────────────────────────────────────────────────────────────
+
   Widget _buildTopDeliveryCard() {
     return AnimatedContainer(
       duration: const Duration(milliseconds: 220),
@@ -1120,71 +1493,33 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
                     color: AppColors.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(10),
                   ),
-                  child: const Icon(LucideIcons.chevronLeft, size: 20),
+                  child: const Icon(LucideIcons.chevron_left, size: 20),
                 ),
               ),
               const SizedBox(width: 12),
               Expanded(
                 child: Column(
                   crossAxisAlignment: CrossAxisAlignment.start,
+                  mainAxisSize: MainAxisSize.min,
                   children: [
                     Text(
                       'Delivery #${_shortRequestId(widget.request.requestId)}',
-                      maxLines: 1,
-                      overflow: TextOverflow.ellipsis,
-                      style: AppTypography.headlineMd.copyWith(fontSize: 16),
+                      style: AppTypography.labelLg.copyWith(
+                        color: AppColors.onSurfaceVariant,
+                        fontWeight: FontWeight.w600,
+                      ),
                     ),
                     const SizedBox(height: 2),
-                    Row(
-                      children: [
-                        Container(
-                          width: 7,
-                          height: 7,
-                          decoration: BoxDecoration(
-                            color: _statusColor,
-                            shape: BoxShape.circle,
-                          ),
-                        ),
-                        const SizedBox(width: 6),
-                        Expanded(
-                          child: Text(
-                            _statusText,
-                            maxLines: 1,
-                            overflow: TextOverflow.ellipsis,
-                            style: AppTypography.bodySm.copyWith(
-                              color: _statusColor,
-                              fontWeight: FontWeight.w700,
-                            ),
-                          ),
-                        ),
-                      ],
+                    Text(
+                      _statusText,
+                      style: AppTypography.headlineSm.copyWith(
+                        color: _statusColor,
+                        fontWeight: FontWeight.w700,
+                      ),
                     ),
                   ],
                 ),
               ),
-              GestureDetector(
-                onTap: _callClient,
-                child: Container(
-                  padding: const EdgeInsets.all(10),
-                  decoration: BoxDecoration(
-                    color: AppColors.surfaceContainerLow,
-                    borderRadius: BorderRadius.circular(10),
-                  ),
-                  child: const Icon(LucideIcons.phone, size: 20),
-                ),
-              ),
-              // const SizedBox(width: 8),
-              // GestureDetector(
-              //   onTap: _showMoreOptions,
-              //   child: Container(
-              //     padding: const EdgeInsets.all(10),
-              //     decoration: BoxDecoration(
-              //       color: AppColors.surfaceContainerLow,
-              //       borderRadius: BorderRadius.circular(10),
-              //     ),
-              //     child: const Icon(LucideIcons.moreVertical, size: 20),
-              //   ),
-              // ),
               const SizedBox(width: 8),
               GestureDetector(
                 onTap:
@@ -1192,15 +1527,15 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
                       () => _isTopCardExpanded = !_isTopCardExpanded,
                     ),
                 child: Container(
-                  padding: const EdgeInsets.all(10),
+                  padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
                     color: AppColors.surfaceContainerLow,
                     borderRadius: BorderRadius.circular(10),
                   ),
                   child: Icon(
                     _isTopCardExpanded
-                        ? LucideIcons.chevronUp
-                        : LucideIcons.chevronDown,
+                        ? LucideIcons.chevron_up
+                        : LucideIcons.chevron_down,
                     size: 20,
                   ),
                 ),
@@ -1209,535 +1544,927 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen> {
           ),
           if (_isTopCardExpanded) ...[
             const SizedBox(height: 14),
-            _buildCompactStepIndicator(),
+            _buildStepsIndicator(),
           ],
         ],
       ),
     );
   }
 
-  Widget _buildCompactStepIndicator() {
+  Widget _buildStepsIndicator() {
     final active = _activeStepIndex;
-    final isNarrow = MediaQuery.of(context).size.width < 390;
-    return SizedBox(
-      height: isNarrow ? 72 : 78,
-      child: Row(
-        crossAxisAlignment: CrossAxisAlignment.start,
-        children: List.generate(_steps.length * 2 - 1, (i) {
-          if (i.isEven) {
-            final idx = i ~/ 2;
-            return Expanded(
-              child: _CompactStepCircle(
-                def: _steps[idx],
-                completed: idx < active,
-                active: idx == active,
-                small: isNarrow,
+    return Row(
+      crossAxisAlignment: CrossAxisAlignment.start,
+      children: [
+        for (var i = 0; i < _steps.length; i++) ...[
+          if (i > 0)
+            Expanded(
+              child: Container(
+                height: 3,
+                margin: const EdgeInsets.only(top: 17, left: 4, right: 4),
+                decoration: BoxDecoration(
+                  color:
+                      i < active
+                          ? AppColors.fleetGreen
+                          : AppColors.outlineVariant,
+                  borderRadius: BorderRadius.circular(2),
+                ),
               ),
-            );
-          }
-          return Padding(
-            padding: const EdgeInsets.only(top: 15),
-            child: _StepLine(completed: (i ~/ 2) < active),
-          );
-        }),
-      ),
+            ),
+          SizedBox(
+            width: 56,
+            child: _buildStepItem(_steps[i], i < active, i == active),
+          ),
+        ],
+      ],
     );
   }
+
+  Widget _buildStepItem(_StepDef step, bool done, bool current) {
+    final color =
+        done
+            ? AppColors.fleetGreen
+            : current
+            ? AppColors.primary
+            : AppColors.outline;
+    return Column(
+      mainAxisSize: MainAxisSize.min,
+      children: [
+        Container(
+          width: 36,
+          height: 36,
+          decoration: BoxDecoration(
+            color: done || current ? color : Colors.transparent,
+            shape: BoxShape.circle,
+            border: Border.all(color: color, width: 2),
+          ),
+          child: Icon(
+            done ? LucideIcons.check : step.icon,
+            size: 15,
+            color: done || current ? Colors.white : color,
+          ),
+        ),
+        const SizedBox(height: 6),
+        Text(
+          step.label,
+          textAlign: TextAlign.center,
+          maxLines: 2,
+          overflow: TextOverflow.ellipsis,
+          style: AppTypography.labelSm.copyWith(
+            color:
+                current ? AppColors.onSurface : AppColors.onSurfaceVariant,
+            fontWeight: current ? FontWeight.w700 : FontWeight.w500,
+          ),
+        ),
+      ],
+    );
+  }
+
+  // ─────────────────────────────────────────────────────────────
+  // BOTTOM SHEET — details + the two TOS action buttons
+  // ─────────────────────────────────────────────────────────────
 
   Widget _buildDraggableBottomSheet() {
     return DraggableScrollableSheet(
       controller: _sheetController,
-      initialChildSize: 0.45,
-      minChildSize: 0.12,
-      maxChildSize: 0.86,
+      initialChildSize: 0.46,
+      minChildSize: 0.22,
+      maxChildSize: 0.82,
       snap: true,
-      snapSizes: const [0.12, 0.45, 0.86],
+      snapSizes: const [0.46, 0.82],
       builder: (context, scrollController) {
         return Container(
-          decoration: BoxDecoration(
-            color: AppColors.surface,
-            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
+          decoration: const BoxDecoration(
+            color: Colors.white,
+            borderRadius: BorderRadius.vertical(top: Radius.circular(28)),
             boxShadow: [
               BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
+                color: Color(0x14000000),
                 blurRadius: 20,
-                offset: const Offset(0, -4),
+                offset: Offset(0, -4),
               ),
             ],
           ),
-          child: SingleChildScrollView(
+          child: ListView(
             controller: scrollController,
-            padding: const EdgeInsets.fromLTRB(20, 0, 20, 24),
-            child: Column(
-              crossAxisAlignment: CrossAxisAlignment.start,
-              children: [
-                Center(
-                  child: Container(
-                    margin: const EdgeInsets.only(top: 12, bottom: 8),
-                    width: 40,
-                    height: 4,
-                    decoration: BoxDecoration(
-                      color: AppColors.outlineVariant,
-                      borderRadius: BorderRadius.circular(2),
-                    ),
+            padding: const EdgeInsets.fromLTRB(20, 12, 20, 24),
+            children: [
+              Center(
+                child: Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.outlineVariant,
+                    borderRadius: BorderRadius.circular(2),
                   ),
                 ),
-                _buildSheetHeader(),
+              ),
+              const SizedBox(height: 14),
+
+
+              Text(
+                'Delivery Details',
+                style: AppTypography.headlineSm.copyWith(
+                  fontWeight: FontWeight.w700,
+                ),
+              ),
+              const SizedBox(height: 12),
+
+              _buildClientCard(),
+              const SizedBox(height: 12),
+              _buildAddressRows(),
+              const SizedBox(height: 12),
+              _buildDeliveryStats(),
+              const SizedBox(height: 16),
+
+              if (_arrivalHintText != null) ...[
+                _buildArrivalHint(),
                 const SizedBox(height: 16),
-                _buildInfoCards(),
-                const SizedBox(height: 12),
-                // _buildAddressCards(),
-                // const SizedBox(height: 16),
-                _buildStatsRow(),
-                const SizedBox(height: 16),
-                _buildActionButtons(),
-                const SizedBox(height: 10),
-                if (_phase == _DeliveryPhase.headingToPickup ||
-                    _phase == _DeliveryPhase.headingToDropoff)
-                  Center(
-                    child: Text(
-                      _phase == _DeliveryPhase.headingToPickup
-                          ? 'Arrived at pickup location?'
-                          : 'Arrived at drop-off location?',
-                      style: AppTypography.bodySm.copyWith(
-                        color: AppColors.onSurfaceVariant,
-                      ),
-                    ),
-                  ),
-                const SizedBox(height: 12),
-                _buildReportIssue(),
               ],
-            ),
+
+              _buildActionButtons(),
+              const SizedBox(height: 8),
+              _buildReportIssueRow(),
+            ],
           ),
         );
       },
     );
   }
 
-  Widget _buildSheetHeader() => Row(
-    mainAxisAlignment: MainAxisAlignment.spaceBetween,
-    children: [
-      Flexible(
-        child: Text(
-          'Delivery Details',
-          style: AppTypography.headlineMd.copyWith(fontSize: 18),
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-        ),
-      ),
-      const SizedBox(width: 8),
-      _badge(
-        icon: LucideIcons.package,
-        label:
-            widget.request.packageType?.trim().isNotEmpty == true
-                ? widget.request.packageType!
-                : 'Package',
-        color: AppColors.fleetGreen,
-      ),
-    ],
-  );
+  Widget _buildClientCard() {
+    final clientName = widget.request.clientName;
+    final clientPhone = widget.request.clientPhone;
+    final hasPhone =
+        clientPhone.trim().isNotEmpty && clientPhone.trim() != 'N/A';
 
-  Widget _buildInfoCards() => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(child: _buildClientCard()),
-      // const SizedBox(width: 12),
-      // Expanded(child: _buildPackageCard()),
-    ],
-  );
-
-  Widget _buildAddressCards() => Row(
-    crossAxisAlignment: CrossAxisAlignment.start,
-    children: [
-      Expanded(child: _buildPickupCard()),
-      const SizedBox(width: 12),
-      Expanded(child: _buildDropoffCard()),
-    ],
-  );
-
-  Widget _buildClientCard() => _infoTile(
-    headerIcon: LucideIcons.user,
-    headerLabel: 'Client',
-    trailing: GestureDetector(
-      onTap: _callClient,
-      child: Container(
-        padding: const EdgeInsets.all(6),
-        decoration: BoxDecoration(
-          color: AppColors.primary.withValues(alpha: 0.1),
-          borderRadius: BorderRadius.circular(8),
-        ),
-        child: const Icon(
-          LucideIcons.phone,
-          size: 16,
-          color: AppColors.primary,
-        ),
-      ),
-    ),
-    children: [
-      Text(
-        widget.request.clientName,
-        style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.w700),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        widget.request.clientPhone,
-        style: AppTypography.bodySm.copyWith(color: AppColors.onSurfaceVariant),
-      ),
-    ],
-  );
-
-  Widget _buildPackageCard() {
-    final details = [
-      if ((widget.request.packageWeight ?? '').trim().isNotEmpty)
-        widget.request.packageWeight!,
-      if ((widget.request.packageSize ?? '').trim().isNotEmpty)
-        widget.request.packageSize!,
-    ].join(' • ');
-    return _infoTile(
-      headerIcon: LucideIcons.package,
-      headerLabel: 'Package',
-      children: [
-        Text(
-          widget.request.packageType?.trim().isNotEmpty == true
-              ? widget.request.packageType!
-              : 'Package',
-          style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.w700),
-        ),
-        const SizedBox(height: 6),
-        Text(
-          details.isNotEmpty ? details : 'Standard parcel',
-          style: AppTypography.bodySm.copyWith(
-            color: AppColors.onSurfaceVariant,
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildPickupCard() => _infoTile(
-    headerIcon: LucideIcons.package,
-    headerLabel: 'Pickup',
-    children: [
-      Text(
-        _pickupTitle,
-        style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.w700),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        _pickupSubtitle,
-        style: AppTypography.bodySm.copyWith(color: AppColors.onSurfaceVariant),
-      ),
-    ],
-  );
-
-  Widget _buildDropoffCard() => _infoTile(
-    headerIcon: LucideIcons.mapPin,
-    headerLabel: 'Drop-off',
-    children: [
-      Text(
-        _dropoffTitle,
-        style: AppTypography.bodyMd.copyWith(fontWeight: FontWeight.w700),
-      ),
-      const SizedBox(height: 6),
-      Text(
-        _dropoffSubtitle,
-        style: AppTypography.bodySm.copyWith(color: AppColors.onSurfaceVariant),
-      ),
-    ],
-  );
-
-  Widget _buildStatsRow() {
-    final distance = _effectiveDistance;
-    final duration = _effectiveDuration;
-    final earnings = _formatPrice(widget.request.clientPrice);
-    return Row(
-      children: [
-        Expanded(
-          child: _statCard(
-            icon: LucideIcons.banknote,
-            label: 'Earnings',
-            value: earnings,
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _statCard(
-            icon: LucideIcons.clock3,
-            label: 'ETA',
-            value: duration != null ? '${duration.round()} min' : '—',
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          child: _statCard(
-            icon: LucideIcons.map,
-            label: 'Distance',
-            value: distance != null ? '${distance.toStringAsFixed(1)} km' : '—',
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildActionButtons() {
-    final primaryLabel = switch (_phase) {
-      _DeliveryPhase.accepted ||
-      _DeliveryPhase.headingToPickup => 'Mark arrived at pickup',
-      _DeliveryPhase.atPickup => 'Confirm pickup',
-      _DeliveryPhase.pickedUp ||
-      _DeliveryPhase.headingToDropoff => 'Mark arrived at drop-off',
-      _DeliveryPhase.atDropoff => 'Complete delivery',
-      _DeliveryPhase.delivered => 'Back',
-    };
-    return Row(
-      children: [
-        Expanded(
-          child: OutlinedButton.icon(
-            onPressed: _openChat,
-            icon: const Icon(LucideIcons.messageCircle),
-            label: const Text('Chat'),
-          ),
-        ),
-        const SizedBox(width: 12),
-        Expanded(
-          flex: 2,
-          child: FilledButton.icon(
-            onPressed: _advancePhase,
-            icon: const Icon(LucideIcons.check),
-            label: Text(primaryLabel),
-          ),
-        ),
-      ],
-    );
-  }
-
-  Widget _buildReportIssue() => GestureDetector(
-    onTap: _reportIssue,
-    child: Container(
-      width: double.infinity,
-      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 14),
+    return Container(
+      padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
-        color: AppColors.error.withValues(alpha: 0.06),
-        borderRadius: BorderRadius.circular(14),
-        border: Border.all(color: AppColors.error.withValues(alpha: 0.16)),
+        color: AppColors.surfaceContainerLow,
+        borderRadius: BorderRadius.circular(16),
       ),
       child: Row(
         children: [
-          const Icon(
-            LucideIcons.alertTriangle,
-            color: AppColors.error,
-            size: 18,
+          Container(
+            width: 44,
+            height: 44,
+            decoration: const BoxDecoration(
+              color: AppColors.primary,
+              shape: BoxShape.circle,
+            ),
+            alignment: Alignment.center,
+            child: Text(
+              _clientInitials,
+              style: AppTypography.labelLg.copyWith(
+                color: Colors.white,
+                fontWeight: FontWeight.w700,
+              ),
+            ),
           ),
+          const SizedBox(width: 12),
+          Expanded(
+            child: Column(
+              crossAxisAlignment: CrossAxisAlignment.start,
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                Text(
+                  'Client',
+                  style: AppTypography.labelMd.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+                const SizedBox(height: 2),
+                Text(
+                  clientName,
+                  style: AppTypography.bodyMd.copyWith(
+                    fontWeight: FontWeight.w600,
+                  ),
+                ),
+                if (hasPhone) ...[
+                  const SizedBox(height: 2),
+                  Text(
+                    clientPhone,
+                    style: AppTypography.bodySm.copyWith(
+                      color: AppColors.onSurfaceVariant,
+                    ),
+                  ),
+                ],
+              ],
+            ),
+          ),
+          const SizedBox(width: 8),
+          if (hasPhone)
+            GestureDetector(
+              onTap: _callClient,
+              child: Container(
+                padding: const EdgeInsets.all(11),
+                decoration: BoxDecoration(
+                  color: AppColors.fleetGreen,
+                  shape: BoxShape.circle,
+                  boxShadow: [
+                    BoxShadow(
+                      color: AppColors.fleetGreen.withValues(alpha: 0.30),
+                      blurRadius: 8,
+                    ),
+                  ],
+                ),
+                child: const Icon(
+                  LucideIcons.phone,
+                  size: 18,
+                  color: Colors.white,
+                ),
+              ),
+            ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildAddressRows() {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 10),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(16),
+        border: Border.all(color: AppColors.outlineVariant),
+      ),
+      child: Column(
+        children: [
+          Row(
+            children: [
+              const Icon(LucideIcons.package, size: 16, color: AppColors.navOrange),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Pickup — $_pickupTitle',
+                      style: AppTypography.bodySm.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (_pickupSubtitle.isNotEmpty)
+                      Text(
+                        _pickupSubtitle,
+                        style: AppTypography.bodySm.copyWith(
+                          color: AppColors.onSurfaceVariant,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+          const Divider(height: 20, color: AppColors.outlineVariant),
+          Row(
+            children: [
+              const Icon(LucideIcons.flag, size: 16, color: AppColors.error),
+              const SizedBox(width: 10),
+              Expanded(
+                child: Column(
+                  crossAxisAlignment: CrossAxisAlignment.start,
+                  children: [
+                    Text(
+                      'Drop-off — $_dropoffTitle',
+                      style: AppTypography.bodySm.copyWith(
+                        fontWeight: FontWeight.w600,
+                      ),
+                      maxLines: 1,
+                      overflow: TextOverflow.ellipsis,
+                    ),
+                    if (_dropoffSubtitle.isNotEmpty)
+                      Text(
+                        _dropoffSubtitle,
+                        style: AppTypography.bodySm.copyWith(
+                          color: AppColors.onSurfaceVariant,
+                        ),
+                        maxLines: 1,
+                        overflow: TextOverflow.ellipsis,
+                      ),
+                  ],
+                ),
+              ),
+            ],
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildDeliveryStats() {
+    final minutes = _effectiveDuration?.round();
+    return Row(
+      children: [
+        Expanded(
+          child: _statTile(
+            LucideIcons.banknote,
+            'Earnings',
+            _formatPrice(widget.request.clientPrice),
+            AppColors.fleetGreen,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _statTile(
+            LucideIcons.clock,
+            'ETA',
+            minutes != null ? '$minutes min' : '--',
+            AppColors.primary,
+          ),
+        ),
+        const SizedBox(width: 10),
+        Expanded(
+          child: _statTile(
+            LucideIcons.map,
+            'Distance',
+            _effectiveDistance != null
+                ? '${_effectiveDistance!.toStringAsFixed(1)} km'
+                : '--',
+            AppColors.navOrange,
+          ),
+        ),
+      ],
+    );
+  }
+
+  Widget _statTile(IconData icon, String label, String value, Color color) {
+    return Container(
+      padding: const EdgeInsets.symmetric(horizontal: 8, vertical: 12),
+      decoration: BoxDecoration(
+        color: color.withValues(alpha: 0.06),
+        borderRadius: BorderRadius.circular(14),
+        border: Border.all(color: color.withValues(alpha: 0.25)),
+      ),
+      child: Column(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Icon(icon, size: 16, color: color),
+          const SizedBox(height: 6),
+          Text(
+            label.toUpperCase(),
+            style: AppTypography.labelSm.copyWith(
+              color: AppColors.onSurfaceVariant,
+              letterSpacing: 0.06,
+            ),
+          ),
+          const SizedBox(height: 2),
+          FittedBox(
+            fit: BoxFit.scaleDown,
+            child: Text(
+              value,
+              style: AppTypography.labelLg.copyWith(
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+          ),
+        ],
+      ),
+    );
+  }
+
+  Widget _buildArrivalHint() {
+    return Container(
+      padding: const EdgeInsets.all(12),
+      decoration: BoxDecoration(
+        color: AppColors.navOrange.withValues(alpha: 0.08),
+        borderRadius: BorderRadius.circular(12),
+        border: Border.all(
+          color: AppColors.navOrange.withValues(alpha: 0.30),
+        ),
+      ),
+      child: Row(
+        children: [
+          Icon(LucideIcons.info, size: 16, color: _arrivalHintColor),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Report an issue with this delivery',
-              style: AppTypography.bodyMd.copyWith(
-                color: AppColors.error,
+              _arrivalHintText!,
+              style: AppTypography.bodySm.copyWith(
+                color: _arrivalHintColor,
                 fontWeight: FontWeight.w600,
               ),
             ),
           ),
-          const Icon(
-            LucideIcons.chevronRight,
-            size: 18,
-            color: AppColors.error,
-          ),
         ],
       ),
-    ),
-  );
+    );
+  }
 
-  Widget _badge({
-    required IconData icon,
-    required String label,
-    required Color color,
-  }) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 8),
-    decoration: BoxDecoration(
-      color: color.withValues(alpha: 0.10),
-      borderRadius: BorderRadius.circular(999),
-    ),
-    child: Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Icon(icon, size: 14, color: color),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style: AppTypography.labelSm.copyWith(
-            color: color,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-      ],
-    ),
-  );
+  // ═══════════════════════════════════════════════════════════
+  // ACTION BUTTONS — exactly two backend actions remain:
+  //   1. [Confirm Package Pickup] → TOS PATCH /api/orders/{id}/pickup
+  //   2. [Complete Delivery]      → TOS PATCH /api/orders/{id}/deliver
+  // Arrival itself is automatic (geofence) — no button, no TDS call.
+  // The old Chat button is replaced by [Call Client].
+  // ═══════════════════════════════════════════════════════════
+  Widget _buildActionButtons() {
+    if (_isOrderCancelled) {
+      return _primaryButton(
+        label: 'Delivery cancelled',
+        enabled: false,
+        onPressed: null,
+      );
+    }
 
-  Widget _infoTile({
-    required IconData headerIcon,
-    required String headerLabel,
-    Widget? trailing,
-    required List<Widget> children,
-  }) => Container(
-    padding: const EdgeInsets.all(14),
-    decoration: BoxDecoration(
-      color: AppColors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: AppColors.outlineVariant.withValues(alpha: 0.5),
-      ),
-    ),
-    child: Column(
-      crossAxisAlignment: CrossAxisAlignment.start,
-      children: [
-        Row(
+    switch (_phase) {
+      case _DeliveryPhase.accepted:
+      case _DeliveryPhase.headingToPickup:
+      case _DeliveryPhase.atPickup:
+        return Row(
           children: [
-            Icon(headerIcon, size: 16, color: AppColors.primary),
-            const SizedBox(width: 8),
+            _callClientButton(),
+            const SizedBox(width: 12),
             Expanded(
-              child: Text(
-                headerLabel,
-                style: AppTypography.labelLg.copyWith(
-                  fontWeight: FontWeight.w700,
-                ),
+              flex: 2,
+              child: _primaryButton(
+                label: 'Confirm Package Pickup',
+                loading: _isSubmittingAction,
+                enabled:
+                    !_isSubmittingAction &&
+                    (_phase == _DeliveryPhase.atPickup ||
+                        _canConfirmPickupArrival),
+                onPressed: _confirmPickup, // ← TOS /orders/{id}/pickup
               ),
             ),
-            if (trailing != null) trailing,
           ],
-        ),
-        const SizedBox(height: 12),
-        ...children,
-      ],
-    ),
-  );
+        );
 
-  Widget _statCard({
-    required IconData icon,
-    required String label,
-    required String value,
-  }) => Container(
-    padding: const EdgeInsets.symmetric(horizontal: 12, vertical: 14),
-    decoration: BoxDecoration(
-      color: AppColors.surfaceContainerLow,
-      borderRadius: BorderRadius.circular(16),
-      border: Border.all(
-        color: AppColors.outlineVariant.withValues(alpha: 0.5),
-      ),
-    ),
-    child: Column(
-      children: [
-        Icon(icon, size: 18, color: AppColors.primary),
-        const SizedBox(height: 8),
-        Text(
-          value,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          textAlign: TextAlign.center,
-          style: AppTypography.bodySm.copyWith(
-            color: AppColors.onSurface,
-            fontWeight: FontWeight.w700,
-          ),
-        ),
-        const SizedBox(height: 4),
-        Text(
-          label,
-          maxLines: 1,
-          overflow: TextOverflow.ellipsis,
-          style: AppTypography.labelSm.copyWith(
-            color: AppColors.onSurfaceVariant,
-          ),
-        ),
-      ],
-    ),
-  );
-}
+      case _DeliveryPhase.pickedUp:
+      case _DeliveryPhase.headingToDropoff:
+      case _DeliveryPhase.atDropoff:
+        return Row(
+          children: [
+            _callClientButton(),
+            const SizedBox(width: 12),
+            Expanded(
+              flex: 2,
+              child: _primaryButton(
+                label: 'Complete Delivery',
+                loading: _isSubmittingAction,
+                enabled:
+                    !_isSubmittingAction &&
+                    (_phase == _DeliveryPhase.atDropoff ||
+                        _canConfirmDropoffArrival),
+                onPressed: _confirmDelivered, // ← TOS /orders/{id}/deliver
+              ),
+            ),
+          ],
+        );
 
-// ─────────────────────────────────────────────────────────────
-// STEPPER WIDGETS
-// ─────────────────────────────────────────────────────────────
+      case _DeliveryPhase.delivered:
+        return _primaryButton(
+          label: 'Back to Home',
+          enabled: true,
+          onPressed: () => Navigator.of(context).maybePop(),
+        );
+    }
+  }
 
-class _StepDef {
-  final IconData icon;
-  final String label;
-  const _StepDef({required this.icon, required this.label});
-}
+  /// Call Client — replaces the old Chat button. Opens the phone dialer
+  /// with the client's number pre-typed (see _callClient + manifest).
+  Widget _callClientButton() {
+    final phone = widget.request.clientPhone.trim();
+    final hasPhone = phone.isNotEmpty && phone != 'N/A';
 
-class _CompactStepCircle extends StatelessWidget {
-  final _StepDef def;
-  final bool completed;
-  final bool active;
-  final bool small;
-  const _CompactStepCircle({
-    required this.def,
-    required this.completed,
-    required this.active,
-    required this.small,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    final done = completed || active;
-    final bg = done ? AppColors.fleetGreen : AppColors.outlineVariant;
-    final fg = done ? Colors.white : AppColors.outline;
-    final labelColor = done ? AppColors.fleetGreen : AppColors.outline;
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: small ? 28 : 32,
-          height: small ? 28 : 32,
+    return Expanded(
+      flex: 1,
+      child: GestureDetector(
+        onTap: hasPhone ? _callClient : null,
+        child: Container(
+          height: 54,
           decoration: BoxDecoration(
-            color: bg,
-            shape: BoxShape.circle,
-            boxShadow:
-                active
-                    ? [
-                      BoxShadow(
-                        color: AppColors.fleetGreen.withValues(alpha: 0.28),
-                        blurRadius: 8,
-                        spreadRadius: 1,
-                      ),
-                    ]
-                    : null,
+            color:
+                hasPhone
+                    ? AppColors.primary.withValues(alpha: 0.08)
+                    : AppColors.surfaceContainerLow,
+            borderRadius: BorderRadius.circular(14),
+            border: Border.all(
+              color:
+                  hasPhone
+                      ? AppColors.primary.withValues(alpha: 0.40)
+                      : AppColors.outlineVariant,
+              width: 1.5,
+            ),
           ),
-          child: Icon(
-            completed ? LucideIcons.check : def.icon,
-            size: small ? 14 : 16,
-            color: fg,
+          child: Row(
+            mainAxisAlignment: MainAxisAlignment.center,
+            children: [
+              Icon(
+                LucideIcons.phone,
+                size: 18,
+                color: hasPhone ? AppColors.primary : AppColors.outline,
+              ),
+              const SizedBox(width: 8),
+              Flexible(
+                child: FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    'Call Client',
+                    style: AppTypography.labelLg.copyWith(
+                      color:
+                          hasPhone ? AppColors.primary : AppColors.outline,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+              ),
+            ],
           ),
         ),
-        const SizedBox(height: 6),
-        Text(
-          def.label,
-          textAlign: TextAlign.center,
-          maxLines: 2,
-          overflow: TextOverflow.ellipsis,
-          style: AppTypography.labelXs.copyWith(
-            color: labelColor,
-            fontWeight: active ? FontWeight.w700 : FontWeight.w600,
+      ),
+    );
+  }
+
+  Widget _primaryButton({
+    required String label,
+    required bool enabled,
+    required VoidCallback? onPressed,
+    bool loading = false,
+  }) {
+    return SizedBox(
+      height: 54,
+      child: ElevatedButton(
+        onPressed: enabled ? onPressed : null,
+        style: ElevatedButton.styleFrom(
+          backgroundColor: AppColors.fleetGreen,
+          disabledBackgroundColor: AppColors.outlineVariant,
+          foregroundColor: Colors.white,
+          disabledForegroundColor: AppColors.onSurfaceVariant,
+          elevation: 0,
+          shape: RoundedRectangleBorder(
+            borderRadius: BorderRadius.circular(14),
           ),
         ),
-      ],
+        child:
+            loading
+                ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Colors.white,
+                  ),
+                )
+                : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: AppTypography.labelLg.copyWith(
+                      color:
+                          enabled ? Colors.white : AppColors.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
+                  ),
+                ),
+      ),
+    );
+  }
+
+  Widget _buildReportIssueRow() {
+    if (_phase == _DeliveryPhase.delivered || _isOrderCancelled) {
+      return const SizedBox.shrink();
+    }
+    return Center(
+      child: TextButton.icon(
+        onPressed: _reportIssue,
+        icon: const Icon(
+          LucideIcons.triangle_alert,
+          size: 14,
+          color: AppColors.error,
+        ),
+        label: Text(
+          'Report an issue with this delivery',
+          style: AppTypography.bodySm.copyWith(color: AppColors.error),
+        ),
+      ),
     );
   }
 }
 
-class _StepLine extends StatelessWidget {
-  final bool completed;
+// ═══════════════════════════════════════════════════════════
+// CANCEL DELIVERY SHEET — TOS PATCH /api/orders/{orderId}/cancel
+// ═══════════════════════════════════════════════════════════
+class _CancelDeliverySheet extends StatefulWidget {
+  final String orderId;
+  final void Function(DriverCancellationReason) onCancelled;
 
-  const _StepLine({required this.completed});
+  const _CancelDeliverySheet({
+    required this.orderId,
+    required this.onCancelled,
+  });
+
+  @override
+  State<_CancelDeliverySheet> createState() => _CancelDeliverySheetState();
+}
+
+class _CancelDeliverySheetState extends State<_CancelDeliverySheet> {
+  List<DriverCancellationReason> _reasons = [];
+  DriverCancellationReason? _selected;
+  final TextEditingController _commentController = TextEditingController();
+  bool _isLoading = true;
+  bool _isSubmitting = false;
+  String? _loadError;
+
+  @override
+  void initState() {
+    super.initState();
+    _loadReasons();
+  }
+
+  @override
+  void dispose() {
+    _commentController.dispose();
+    super.dispose();
+  }
+
+  Future<void> _loadReasons() async {
+    setState(() {
+      _isLoading = true;
+      _loadError = null;
+    });
+    try {
+      final token = await AuthService.getToken();
+      if (token == null || token.isEmpty) {
+        throw Exception('Authentication required');
+      }
+      final reasons = await TripService.getCancellationReasons(token: token);
+      if (!mounted) return;
+      setState(() {
+        _reasons = reasons;
+        _isLoading = false;
+      });
+    } catch (e) {
+      if (!mounted) return;
+      setState(() {
+        _loadError = '$e';
+        _isLoading = false;
+      });
+    }
+  }
+
+  Future<void> _submit() async {
+    if (_selected == null || _isSubmitting) return;
+    setState(() => _isSubmitting = true);
+
+    final token = await AuthService.getToken();
+    if (token == null || token.isEmpty) {
+      if (!mounted) return;
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        const SnackBar(
+          content: Text('Authentication required. Please sign in again.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+      return;
+    }
+
+    final comment =
+        _commentController.text.trim().isEmpty
+            ? _selected!.label
+            : _commentController.text.trim();
+
+    final result = await TripService.cancelOrder(
+      orderId: widget.orderId, // ← TOS: ORDER id, never the driver id
+      reasonId: _selected!.id,
+      comment: comment,
+      token: token,
+    );
+
+    if (!mounted) return;
+
+    if (result.success) {
+      final reason = _selected!;
+      Navigator.of(context).pop();
+      widget.onCancelled(reason);
+    } else {
+      setState(() => _isSubmitting = false);
+      ScaffoldMessenger.of(context).showSnackBar(
+        SnackBar(
+          content: Text(result.message ?? 'Could not cancel the delivery.'),
+          backgroundColor: AppColors.error,
+        ),
+      );
+    }
+  }
 
   @override
   Widget build(BuildContext context) {
     return Container(
-      width: 18,
-      height: 2,
-      margin: const EdgeInsets.symmetric(horizontal: 4),
-      decoration: BoxDecoration(
-        color: completed ? AppColors.fleetGreen : AppColors.outlineVariant,
-        borderRadius: BorderRadius.circular(999),
+      padding: EdgeInsets.only(
+        bottom: MediaQuery.of(context).viewInsets.bottom + 24,
+        top: 24,
+        left: 24,
+        right: 24,
+      ),
+      decoration: const BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
+      ),
+      child: SingleChildScrollView(
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          crossAxisAlignment: CrossAxisAlignment.start,
+          children: [
+            Center(
+              child: Container(
+                width: 40,
+                height: 4,
+                decoration: BoxDecoration(
+                  color: AppColors.outlineVariant,
+                  borderRadius: BorderRadius.circular(2),
+                ),
+              ),
+            ),
+            const SizedBox(height: 20),
+            Text(
+              'Cancel Delivery',
+              style: AppTypography.headlineSm.copyWith(
+                fontWeight: FontWeight.w700,
+              ),
+            ),
+            const SizedBox(height: 6),
+            Text(
+              'Select a reason for cancelling this delivery',
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+            const SizedBox(height: 20),
+
+            if (_isLoading)
+              const Padding(
+                padding: EdgeInsets.symmetric(vertical: 24),
+                child: Center(child: CircularProgressIndicator()),
+              )
+            else if (_loadError != null) ...[
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: AppColors.error.withValues(alpha: 0.08),
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'Could not load cancellation reasons.',
+                  style: AppTypography.bodySm.copyWith(color: AppColors.error),
+                ),
+              ),
+              const SizedBox(height: 12),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: OutlinedButton(
+                  onPressed: _loadReasons,
+                  child: const Text('Retry'),
+                ),
+              ),
+            ] else if (_reasons.isEmpty)
+              Container(
+                padding: const EdgeInsets.all(16),
+                decoration: BoxDecoration(
+                  color: AppColors.surfaceContainerLow,
+                  borderRadius: BorderRadius.circular(12),
+                ),
+                child: Text(
+                  'No cancellation reasons available. Please contact support.',
+                  style: AppTypography.bodySm.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
+                ),
+              )
+            else ...[
+              ..._reasons.map((r) => _buildReasonTile(r)),
+              const SizedBox(height: 8),
+              TextField(
+                controller: _commentController,
+                maxLines: 3,
+                decoration: InputDecoration(
+                  labelText: 'Additional comment (optional)',
+                  border: OutlineInputBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+              const SizedBox(height: 20),
+              SizedBox(
+                width: double.infinity,
+                height: 52,
+                child: ElevatedButton(
+                  onPressed:
+                      (_selected != null && !_isSubmitting) ? _submit : null,
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.error,
+                    foregroundColor: Colors.white,
+                    disabledBackgroundColor: AppColors.outline,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child:
+                      _isSubmitting
+                          ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Colors.white,
+                            ),
+                          )
+                          : Text(
+                            'Confirm Cancellation',
+                            style: AppTypography.labelLg.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
+                          ),
+                ),
+              ),
+            ],
+
+            const SizedBox(height: 12),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: OutlinedButton(
+                onPressed: _isSubmitting ? null : () => Navigator.pop(context),
+                child: const Text('Back'),
+              ),
+            ),
+          ],
+        ),
       ),
     );
   }
+
+  Widget _buildReasonTile(DriverCancellationReason reason) {
+    final selected = _selected?.id == reason.id;
+    return GestureDetector(
+      onTap: () => setState(() => _selected = reason),
+      child: AnimatedContainer(
+        duration: const Duration(milliseconds: 180),
+        padding: const EdgeInsets.all(14),
+        margin: const EdgeInsets.only(bottom: 10),
+        decoration: BoxDecoration(
+          color:
+              selected
+                  ? AppColors.error.withValues(alpha: 0.08)
+                  : AppColors.surfaceContainerLow,
+          borderRadius: BorderRadius.circular(12),
+          border: Border.all(
+            color: selected ? AppColors.error : AppColors.outlineVariant,
+            width: selected ? 2 : 1,
+          ),
+        ),
+        child: Row(
+          children: [
+            Expanded(
+              child: Text(
+                reason.label,
+                style: AppTypography.bodyMd.copyWith(
+                  fontWeight:
+                      selected ? FontWeight.w700 : FontWeight.w400,
+                ),
+              ),
+            ),
+            const SizedBox(width: 12),
+            Container(
+              width: 22,
+              height: 22,
+              decoration: BoxDecoration(
+                shape: BoxShape.circle,
+                border: Border.all(
+                  color: selected ? AppColors.error : AppColors.outline,
+                  width: 2,
+                ),
+                color: selected ? AppColors.error : Colors.transparent,
+              ),
+              child:
+                  selected
+                      ? const Icon(
+                        LucideIcons.check,
+                        size: 13,
+                        color: Colors.white,
+                      )
+                      : null,
+            ),
+          ],
+        ),
+      ),
+    );
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// Step definition (unchanged)
+// ═══════════════════════════════════════════════════════════
+class _StepDef {
+  final IconData icon;
+  final String label;
+  const _StepDef({required this.icon, required this.label});
 }

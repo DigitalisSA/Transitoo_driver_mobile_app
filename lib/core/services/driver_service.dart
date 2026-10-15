@@ -118,4 +118,56 @@ class DriverService {
       return {'success': false, 'message': 'Availability status error: $e'};
     }
   }
+
+    // ═══════════════════════════════════════════════════════
+  // DISPATCH ACCEPT (TDS)
+  // Claims a dispatch offer on behalf of the driver.
+  // ⚠️ profile_id = DRIVER id (never the order id); order_id in body.
+  // ═══════════════════════════════════════════════════════
+  static Future<Map<String, dynamic>> acceptDispatch({
+    required String orderId,
+    required String profileId,
+    required double amount,
+    required String token,
+  }) async {
+    try {
+      final response = await http
+          .post(
+            Uri.parse(ApiConstants.dispatchAcceptEndpoint),
+            headers: {
+              'accept': 'application/json',
+              'Authorization': 'Bearer $token',
+              'Content-Type': 'application/json',
+            },
+            body: jsonEncode({
+              'order_id': orderId,
+              'profile_id': profileId, // ← DRIVER id
+              // Send as int when whole (matches the API example: 15000)
+              'amount':
+                  amount == amount.roundToDouble() ? amount.round() : amount,
+            }),
+          )
+          .timeout(ApiConstants.requestTimeout);
+
+      final body = response.body.isNotEmpty ? jsonDecode(response.body) : {};
+
+      if (response.statusCode == 200 || response.statusCode == 201) {
+        return {'success': true, 'data': body};
+      }
+
+      print(
+        'DriverService.acceptDispatch: ${response.statusCode} - ${response.body}',
+      );
+      return {
+        'success': false,
+        'message':
+            body is Map<String, dynamic>
+                ? (body['message'] ?? 'Failed to accept the request')
+                : 'Failed to accept the request',
+      };
+    } catch (e) {
+      print('DriverService.acceptDispatch error: $e');
+      return {'success': false, 'message': 'Could not accept the request: $e'};
+    }
+  }
 }

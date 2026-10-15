@@ -9,7 +9,7 @@
 // import 'package:flutter_map/flutter_map.dart';
 // import 'package:geolocator/geolocator.dart';
 // import 'package:latlong2/latlong.dart';
-// import 'package:lucide_icons/lucide_icons.dart';
+// import 'package:flutter_lucide/flutter_lucide.dart';
 // import '../core/services/auth_service.dart';
 // import '../core/services/device_service.dart';
 // import '../core/services/geocoding_service.dart';
@@ -503,7 +503,7 @@
 //             shape: BoxShape.circle,
 //           ),
 //           child: const Icon(
-//             LucideIcons.mapPinOff,
+//             LucideIcons.map_pin_off,
 //             size: 28,
 //             color: AppColors.navOrange,
 //           ),
@@ -1101,7 +1101,7 @@
 
 //           // ── Drop-off row ──
 //           _locationRow(
-//             icon: LucideIcons.mapPin,
+//             icon: LucideIcons.map_pin,
 //             iconColor: AppColors.error,
 //             label: 'Drop-off',
 //             address: order.dropoffAddress,
@@ -1428,7 +1428,7 @@
 //                     mainAxisSize: MainAxisSize.min,
 //                     children: [
 //                       const Icon(
-//                         LucideIcons.mapPinOff,
+//                         LucideIcons.map_pin_off,
 //                         size: 32,
 //                         color: AppColors.navOrange,
 //                       ),

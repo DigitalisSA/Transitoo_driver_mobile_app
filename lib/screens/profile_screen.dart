@@ -3,6 +3,9 @@
 // Uses Lucide icons, live user data, smooth animations, MainLayout nav.
 // KYC Verification tile with pulsing orange glow when documents are incomplete.
 // Language switcher with auto-detect and manual toggle.
+// Role-based KYC:
+//   DRIVER_FREELANCE → TIAM (checkDriverApplicationKyc)
+//   DRIVER           → TPS  (getDriverKycStatus)
 
 import 'package:driver_app/core/l10n/app_localizations.dart';
 import 'package:driver_app/core/services/kyc_service.dart';
@@ -13,7 +16,7 @@ import 'package:driver_app/screens/kyc_status_screen.dart';
 import 'package:driver_app/screens/kyc_upload_screen.dart';
 import 'package:driver_app/screens/vehicle_screen.dart';
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/user_service.dart';
 import '../core/theme/app_colors.dart';
@@ -96,6 +99,7 @@ class _ProfileScreenState extends State<ProfileScreen>
     final phone = await UserService.getPhone();
     final user = await UserService.getUser();
     final token = await AuthService.getToken();
+    final roleName = (await UserService.getRoleName() ?? 'DRIVER').toUpperCase();
 
     if (!mounted) return;
 
@@ -106,43 +110,96 @@ class _ProfileScreenState extends State<ProfileScreen>
       _phone = phone ?? '';
       _driverId = user?['id']?.toString();
       _authToken = token;
+      _role = roleName;
       _isLoading = false;
     });
 
     _animationController.forward();
-    print('[ProfileScreen] User loaded: $_firstName $_lastName');
+    print('[ProfileScreen] User loaded: $_firstName $_lastName | role: $_role');
 
     // Check KYC status for glow effect
     await _checkKycStatus();
   }
 
   // ─────────────────────────────────────────────────────
-  // KYC status check
+  // KYC status check — role-based
+  // DRIVER_FREELANCE → TIAM
+  // DRIVER           → TPS
   // ─────────────────────────────────────────────────────
 
   Future<void> _checkKycStatus() async {
     if (_driverId == null || _authToken == null) return;
 
-    print('[ProfileScreen] Checking REAL KYC status for glow effect');
+    final isFreelance = _role == 'DRIVER_FREELANCE';
+    print(
+      '[ProfileScreen] Checking KYC status via ${isFreelance ? "TIAM" : "TPS"} '
+      'for role: $_role',
+    );
 
     try {
-      final result = await KycService.getDriverKycStatus(
-        driverId: _driverId!,
-        token: _authToken!,
-      );
+      if (isFreelance) {
+        // ── DRIVER_FREELANCE: TIAM only ──
+        final result = await KycService.checkDriverApplicationKyc(
+          driverId: _driverId!,
+          token: _authToken!,
+        );
 
-      print(
-        '[ProfileScreen] KYC status result: ${result['kycStatus']}, hasDocs=${result['hasDocuments']}',
-      );
+        if (!mounted) return;
 
-      if (!mounted) return;
+        if (result['success'] == true) {
+          final complete = result['complete'] == true;
+          final identityComplete = result['identityComplete'] == true;
+          final submitted = result['submitted'] == true;
 
-      final kycStatus = result['kycStatus'] as String? ?? 'PENDING';
+          String kycStatus;
+          if (complete && identityComplete) {
+            kycStatus = 'APPROVED';
+          } else if (submitted) {
+            kycStatus = 'PENDING';
+          } else {
+            kycStatus = 'NOT_SUBMITTED';
+          }
 
-      setState(() {
-        _kycStatus = kycStatus;
-        _kycIncomplete = kycStatus != 'APPROVED';
-      });
+          print(
+            '[ProfileScreen] TIAM KYC → complete=$complete, '
+            'identity_complete=$identityComplete, submitted=$submitted '
+            '→ status=$kycStatus',
+          );
+
+          setState(() {
+            _kycStatus = kycStatus;
+            _kycIncomplete = kycStatus != 'APPROVED';
+          });
+        } else {
+          print('[ProfileScreen] TIAM KYC check failed: ${result['message']}');
+          if (mounted) {
+            setState(() {
+              _kycStatus = 'PENDING';
+              _kycIncomplete = true;
+            });
+          }
+        }
+      } else {
+        // ── DRIVER: TPS only ──
+        final result = await KycService.getDriverKycStatus(
+          driverId: _driverId!,
+          token: _authToken!,
+        );
+
+        print(
+          '[ProfileScreen] TPS KYC status result: ${result['kycStatus']}, '
+          'hasDocs=${result['hasDocuments']}',
+        );
+
+        if (!mounted) return;
+
+        final kycStatus = result['kycStatus'] as String? ?? 'PENDING';
+
+        setState(() {
+          _kycStatus = kycStatus;
+          _kycIncomplete = kycStatus != 'APPROVED';
+        });
+      }
     } catch (e) {
       print('[ProfileScreen] KYC status check error: $e');
       if (mounted) {
@@ -154,10 +211,10 @@ class _ProfileScreenState extends State<ProfileScreen>
     }
   }
 
-  /// Navigate to KYC screen based on document status
+  /// Navigate to KYC screen based on document status (role-based)
   Future<void> _handleKycTap() async {
     final loc = AppLocalizations.of(context);
-    print('[ProfileScreen] KYC tile tapped');
+    print('[ProfileScreen] KYC tile tapped | role: $_role');
 
     if (_driverId == null || _authToken == null) {
       _showErrorSnackBar(loc.authRequired);
@@ -166,30 +223,73 @@ class _ProfileScreenState extends State<ProfileScreen>
 
     setState(() => _kycChecking = true);
 
+    final isFreelance = _role == 'DRIVER_FREELANCE';
+
     try {
-      final result = await KycService.getDriverKycStatus(
-        driverId: _driverId!,
-        token: _authToken!,
-      );
-
-      if (!mounted) return;
-
-      final hasDocuments = result['hasDocuments'] == true;
-
-      if (hasDocuments) {
-        print('[ProfileScreen] Driver has KYC docs — showing status screen');
-        await Navigator.of(context).push(
-          MaterialPageRoute(
-            builder: (_) => KycStatusScreen(
-              driverId: _driverId!,
-              token: _authToken!,
-            ),
-          ),
+      if (isFreelance) {
+        // ── DRIVER_FREELANCE: TIAM only ──
+        final result = await KycService.checkDriverApplicationKyc(
+          driverId: _driverId!,
+          token: _authToken!,
         );
+
+        if (!mounted) return;
+
+        if (result['success'] == true) {
+          final complete = result['complete'] == true;
+          final identityComplete = result['identityComplete'] == true;
+          final hasDocuments = complete && identityComplete;
+
+          if (hasDocuments) {
+            print('[ProfileScreen] TIAM: KYC complete — showing status screen');
+            await Navigator.of(context).push(
+              MaterialPageRoute(
+                builder: (_) => KycStatusScreen(
+                  driverId: _driverId!,
+                  token: _authToken!,
+                ),
+              ),
+            );
+          } else {
+            print('[ProfileScreen] TIAM: KYC incomplete — showing upload screen');
+            await Navigator.of(context).push(
+              MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+            );
+          }
+        } else {
+          // TIAM failed → safest path is upload
+          print('[ProfileScreen] TIAM check failed on tap — showing upload');
+          await Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+          );
+        }
       } else {
-        print('[ProfileScreen] Driver has no KYC docs — showing upload screen');
-        await Navigator.of(context)
-            .push(MaterialPageRoute(builder: (_) => const KycUploadScreen()));
+        // ── DRIVER: TPS only ──
+        final result = await KycService.getDriverKycStatus(
+          driverId: _driverId!,
+          token: _authToken!,
+        );
+
+        if (!mounted) return;
+
+        final hasDocuments = result['hasDocuments'] == true;
+
+        if (hasDocuments) {
+          print('[ProfileScreen] TPS: Driver has KYC docs — showing status screen');
+          await Navigator.of(context).push(
+            MaterialPageRoute(
+              builder: (_) => KycStatusScreen(
+                driverId: _driverId!,
+                token: _authToken!,
+              ),
+            ),
+          );
+        } else {
+          print('[ProfileScreen] TPS: Driver has no KYC docs — showing upload screen');
+          await Navigator.of(context).push(
+            MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+          );
+        }
       }
     } catch (e) {
       print('[ProfileScreen] KYC check error on tap: $e');
@@ -217,7 +317,6 @@ class _ProfileScreenState extends State<ProfileScreen>
   void _handleNavTap(BuildContext context, int index, String routeName) {
     if (index == 2) return;
 
-    final loc = AppLocalizations.of(context);
     print('[ProfileScreen] Navigating to: $routeName');
 
     switch (routeName) {
@@ -226,13 +325,11 @@ class _ProfileScreenState extends State<ProfileScreen>
           MaterialPageRoute(builder: (_) => const HomeScreen()),
         );
         break;
-      // case '/trips':
-      //   _showComingSoon(context, 'Trips');
-      //   break;
       case '/vehicle':
         Navigator.of(context).push(
           MaterialPageRoute(builder: (_) => const VehicleScreen()),
         );
+        break;
     }
   }
 
@@ -325,7 +422,8 @@ class _ProfileScreenState extends State<ProfileScreen>
               child: FadeTransition(
                 opacity: _fadeAnimation,
                 child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(16, 0, 16, kNavBarTotalOverlayHeight),
+                  padding: const EdgeInsets.fromLTRB(
+                      16, 0, 16, kNavBarTotalOverlayHeight),
                   child: Column(
                     children: [
                       const SizedBox(height: 16),
@@ -506,10 +604,6 @@ class _ProfileScreenState extends State<ProfileScreen>
     final bool isNotSubmitted = _kycStatus == 'NOT_SUBMITTED';
 
     final Color statusColor = AppColors.navOrange;
-    if (isApproved) {
-      // override below
-    }
-
     final Color finalStatusColor =
         isApproved ? AppColors.fleetGreen : statusColor;
 
@@ -549,8 +643,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           onTap: _kycChecking ? null : _handleKycTap,
           borderRadius: BorderRadius.circular(12),
           child: Padding(
-            padding:
-                const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
+            padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 12),
             child: Row(
               children: [
                 Container(
@@ -617,8 +710,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                   ),
                 ),
                 Container(
-                  padding: const EdgeInsets.symmetric(
-                      horizontal: 8, vertical: 2),
+                  padding:
+                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
                   decoration: BoxDecoration(
                     color: finalStatusColor.withOpacity(0.12),
                     borderRadius: BorderRadius.circular(12),
@@ -634,7 +727,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 ),
                 const SizedBox(width: 8),
                 Icon(
-                  LucideIcons.chevronRight,
+                  LucideIcons.chevron_right,
                   color: _kycIncomplete
                       ? AppColors.navOrange
                       : AppColors.outline,
@@ -761,7 +854,6 @@ class _ProfileScreenState extends State<ProfileScreen>
         ),
         child: Row(
           children: [
-            // Flag emoji / language icon
             Container(
               width: 40,
               height: 40,
@@ -857,19 +949,19 @@ class _ProfileScreenState extends State<ProfileScreen>
       title: loc.support,
       children: [
         _buildListTile(
-          icon: LucideIcons.helpCircle,
+          icon: LucideIcons.badge_alert,
           iconColor: AppColors.navOrange,
           title: loc.helpCenter,
           onTap: () {},
         ),
         _buildListTile(
-          icon: LucideIcons.messageSquare,
+          icon: LucideIcons.message_square,
           iconColor: AppColors.deepNavy,
           title: loc.contactSupport,
           onTap: () {},
         ),
         _buildListTile(
-          icon: LucideIcons.fileText,
+          icon: LucideIcons.file_text,
           iconColor: AppColors.fleetGreen,
           title: loc.termsOfService,
           onTap: () {},
@@ -895,7 +987,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       height: 56,
       child: ElevatedButton.icon(
         onPressed: _handleLogout,
-        icon: const Icon(LucideIcons.logOut, color: Colors.white),
+        icon: const Icon(LucideIcons.log_out, color: Colors.white),
         label: Text(
           loc.signOut,
           style: AppTypography.labelLg.copyWith(
@@ -1000,7 +1092,7 @@ class _ProfileScreenState extends State<ProfileScreen>
             ),
             trailing ??
                 const Icon(
-                  LucideIcons.chevronRight,
+                  LucideIcons.chevron_right,
                   color: AppColors.outline,
                   size: 20,
                 ),

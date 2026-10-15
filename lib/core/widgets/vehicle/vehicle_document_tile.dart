@@ -3,7 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
@@ -39,7 +39,7 @@ class VehicleDocumentTile extends StatelessWidget {
                   : AppColors.surfaceContainerLow,
             ),
             child: Icon(
-              LucideIcons.fileText,
+              LucideIcons.file_text,
               color: hasUrl ? AppColors.fleetGreen : AppColors.outline,
               size: 20,
             ),
@@ -177,7 +177,7 @@ class _DocumentPreviewSheet extends StatelessWidget {
                 child: Column(
                   children: [
                     const Icon(
-                      LucideIcons.fileText,
+                      LucideIcons.file_text,
                       size: 48,
                       color: AppColors.outline,
                     ),

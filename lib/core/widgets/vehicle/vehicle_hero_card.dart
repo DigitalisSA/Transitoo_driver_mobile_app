@@ -3,7 +3,7 @@
 // FIXED: Uses authenticated image loading with Bearer headers.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/services/auth_service.dart';
@@ -223,7 +223,7 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
                 mainAxisSize: MainAxisSize.min,
                 children: [
                   Icon(
-                    LucideIcons.imageOff,
+                    LucideIcons.image_off,
                     size: 48,
                     color: AppColors.outlineVariant,
                   ),

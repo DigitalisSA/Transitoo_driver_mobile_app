@@ -4,7 +4,7 @@
 // Light theme, pill-shaped container, subtle shadow, clean active indicator.
 
 import 'package:flutter/material.dart';
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
 
@@ -34,7 +34,7 @@ class NavItems {
   NavItems._();
 
   static const List<NavItem> all = [
-    NavItem(icon: LucideIcons.home, label: 'Home', routeName: '/home'),
+    NavItem(icon: LucideIcons.house, label: 'Home', routeName: '/home'),
     NavItem(icon: LucideIcons.car, label: 'Vehicle', routeName: '/vehicle'),
     NavItem(icon: LucideIcons.user, label: 'Profile', routeName: '/profile'),
   ];

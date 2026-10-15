@@ -3,7 +3,7 @@
 
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
-import 'package:lucide_icons/lucide_icons.dart';
+import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../core/constants/api_constants.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/services/auth_service.dart';
@@ -140,7 +140,7 @@ class _AuthenticatedImageState extends State<_AuthenticatedImage> {
             color: AppColors.surfaceContainerLow,
             child: const Center(
               child: Icon(
-                LucideIcons.imageOff,
+                LucideIcons.image_off,
                 color: AppColors.outline,
               ),
             ),

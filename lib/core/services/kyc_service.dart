@@ -286,6 +286,71 @@ class KycService {
       return {'success': false, 'message': 'KYC status error: $e'};
     }
   }
+
+  // ── Secondary KYC check (TIAM driver-applications) ──
+// Used when the primary profiler check is missing/empty/failed.
+// complete == true && identity_complete == true → KYC is done.
+static Future<Map<String, dynamic>> checkDriverApplicationKyc({
+  required String driverId,
+  required String token,
+}) async {
+  print('[KYC_SERVICE] Checking TIAM driver-application KYC for: $driverId');
+
+  try {
+    final response = await http
+        .get(
+          Uri.parse(ApiConstants.driverApplicationKycDocumentsEndpoint(driverId)),
+          headers: {
+            'accept': 'application/json',
+            'Authorization': 'Bearer $token',
+          },
+        )
+        .timeout(ApiConstants.requestTimeout);
+
+    print('[KYC_SERVICE] checkDriverApplicationKyc status: ${response.statusCode}');
+    print('[KYC_SERVICE] checkDriverApplicationKyc body: ${response.body}');
+
+    if (response.statusCode != 200 || response.body.isEmpty) {
+      return {
+        'success': false,
+        'complete': false,
+        'identityComplete': false,
+        'message': 'No KYC documents response',
+      };
+    }
+
+    final body = jsonDecode(response.body) as Map<String, dynamic>;
+    final data = body['data'] as Map<String, dynamic>? ?? {};
+
+    final complete = data['complete'] == true;
+    final identityComplete = data['identity_complete'] == true;
+
+    print(
+      '[KYC_SERVICE] TIAM KYC → complete=$complete, identity_complete=$identityComplete',
+    );
+
+    return {
+      'success': true,
+      'complete': complete,
+      'identityComplete': identityComplete,
+      'licenseComplete': data['license_complete'] == true,
+      'submitted': data['submitted'] == true,
+      'driverStatus': data['driver_status']?.toString(),
+      'data': data,
+      'message': complete && identityComplete
+          ? 'KYC complete'
+          : 'KYC incomplete',
+    };
+  } catch (e) {
+    print('[KYC_SERVICE] checkDriverApplicationKyc error: $e');
+    return {
+      'success': false,
+      'complete': false,
+      'identityComplete': false,
+      'message': 'TIAM KYC check error: $e',
+    };
+  }
+}
 }
 
   
