@@ -83,6 +83,37 @@ class DriverService {
     }
   }
 
+    /// GET /api/drivers/data_devices?profile_id=...
+  static Future<Map<String, dynamic>?> fetchDeviceStatus({
+    required String driverId,
+    required String token,
+  }) async {
+    try {
+      final uri = Uri.parse(
+        '${ApiConstants.driverbaseUrl}/api/drivers/data_devices'
+        '?profile_id=$driverId&page=1&limit=10',
+      );
+      final response = await http.get(
+        uri,
+        headers: {
+          'accept': 'application/json',
+          'Authorization': 'Bearer $token',
+        },
+      ).timeout(const Duration(seconds: 10));
+
+      if (response.statusCode != 200) return null;
+      final body = jsonDecode(response.body);
+      final list = body['data'];
+      if (list is List && list.isNotEmpty) {
+        return Map<String, dynamic>.from(list.first as Map);
+      }
+      return null;
+    } catch (e) {
+      print('[DriverService] fetchDeviceStatus error: $e');
+      return null;
+    }
+  }
+
   static Future<Map<String, dynamic>> updateAvailabilityStatus({
     required String driverId,
     required String token,

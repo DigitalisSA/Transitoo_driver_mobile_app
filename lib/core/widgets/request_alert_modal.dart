@@ -683,12 +683,13 @@ class _RequestAlertModalState extends State<RequestAlertModal> {
       //     dispatchResult['message']?.toString() ?? 'Request already taken',
       //   );
       // }
-
+      final companyId = await UserService.getCompanyId();
 
       final result = await OrderService.assignDriver(
         orderId: widget.request.requestId,
         driverId: driverId,
         token: token,
+        companyId: companyId, // ← NEW: TOS requires company_id in the path
       );
 
       print('[RequestAlertModal] driver accept result: $result');

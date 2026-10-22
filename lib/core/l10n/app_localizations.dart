@@ -291,15 +291,15 @@ class AppLocalizations {
       'otp_resent': 'OTP resent!',
       'invalid_otp': 'Invalid OTP',
       'failed_to_resend_otp': 'Failed to resend OTP',
-
+      'youre_available': "You're available",
+'youre_offline': "You're not available",
+'ready_for_pickup': 'Clients can see you and send requests',
+'no_ride_requests': "Clients can't see you",
       // Home
       'good_morning': 'Good morning',
       'good_afternoon': 'Good afternoon',
       'good_evening': 'Good evening',
-      'youre_available': "You're Available",
-      'youre_offline': "You're Offline",
-      'ready_for_pickup': 'Ready for pickup',
-      'no_ride_requests': "You won't receive ride requests",
+      
       'gps_disabled_availability': 'GPS is disabled — enable it to become available',
       'youre_busy': "You're Busy",
       'complete_delivery_first': "You're currently having a request",
@@ -421,7 +421,10 @@ class AppLocalizations {
 
       // Splash
       'splash_tagline': 'Le transport qui avance',
-
+      'youre_available': 'Vous êtes visible',
+'youre_offline': 'Vous n\'êtes pas visible',
+'ready_for_pickup': 'Les clients peuvent vous voir et vous envoyer des courses',
+'no_ride_requests': 'Les clients ne peuvent pas vous voir',
       // Login
       'welcome_back': 'Bon retour',
       'sign_in_subtitle': 'Connectez-vous à votre compte chauffeur',
@@ -459,10 +462,7 @@ class AppLocalizations {
       'good_morning': 'Bonjour',
       'good_afternoon': 'Bon après-midi',
       'good_evening': 'Bonsoir',
-      'youre_available': 'Vous êtes disponible',
-      'youre_offline': 'Vous nêtes pas visible',
-      'ready_for_pickup': 'Prêt pour les courses',
-      'no_ride_requests': 'Vous ne recevrez pas de demandes de course',
+      
       'gps_disabled_availability':
           'GPS désactivé — activez-le pour devenir disponible',
       'youre_busy': 'Vous êtes occupé',

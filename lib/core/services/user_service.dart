@@ -13,7 +13,7 @@ class UserService {
   static Future<void> saveUser(Map<String, dynamic> user) async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.setString(_userDataKey, jsonEncode(user));
-    
+
     // Also save driver_id explicitly for reliable retrieval
     final driverId = user['id']?.toString();
     if (driverId != null && driverId.isNotEmpty) {
@@ -108,6 +108,36 @@ class UserService {
     final last = user['last_name'] ?? '';
     return '${first.toString().trim()} ${last.toString().trim()}'.trim();
   }
+
+  // ═══════════════════════════════════════════════════════════════
+  // COMPANY ID — sourced from the TIAM `/login` response
+  //
+  //   user.company_id   (snake_case — current IDP convention)
+  //   user.companyId    (camelCase — fallback in case the IDP changes)
+  //
+  // Returns null when:
+  //   • no user is saved (logged out / first launch)
+  //   • the user object has no `company_id` / `companyId` field
+  //     (e.g. DRIVER_FREELANCE who isn't tied to a company)
+  //   • the value is empty / "null" string
+  //
+  // The null value is then forwarded AS-IS to OrderService.assignDriver,
+  // which sends `"companyId": null` in the JSON body — the backend
+  // must accept this and treat it as "no company".
+  // ═══════════════════════════════════════════════════════════════
+  static Future<String?> getCompanyId() async {
+    final user = await getUser();
+    if (user == null) return null;
+
+    // Accept both snake_case (current) and camelCase (defensive) shapes.
+    final raw = user['company_id'] ?? user['companyId'];
+    if (raw == null) return null;
+
+    final s = raw.toString().trim();
+    if (s.isEmpty || s == 'null') return null;
+    return s;
+  }
+
   static Future<void> clearUser() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_userDataKey);

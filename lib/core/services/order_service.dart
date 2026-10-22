@@ -35,10 +35,22 @@ class OrderService {
   }
 
   /// PATCH /api/orders/{orderId}/assign-driver
+  ///
+  /// Body: { "driverId": "...", "companyId": "..." | null }
+  ///
+  /// `companyId` comes from the logged-in driver's user object
+  /// (`user.company_id` in the TIAM `/login` response). It is nullable:
+  ///   • when present  → sent as a string UUID
+  ///   • when null    → sent as JSON `null` (the backend must accept it;
+  ///     this is the "continue with null" behavior the user explicitly asked for).
+  ///
+  /// The caller is expected to fetch companyId via
+  /// `UserService.getCompanyId()` and pass it through unchanged.
   static Future<Map<String, dynamic>> assignDriver({
     required String orderId,
     required String driverId,
     required String token,
+    String? companyId,
   }) async {
     try {
       final response = await http
@@ -49,7 +61,10 @@ class OrderService {
               'Authorization': 'Bearer $token',
               'Content-Type': 'application/json',
             },
-            body: jsonEncode({'driverId': driverId}),
+            body: jsonEncode({
+              'driverId': driverId,
+              'companyId': companyId,
+            }),
           )
           .timeout(ApiConstants.requestTimeout);
 

@@ -12,6 +12,7 @@ import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
 import '../constants/api_constants.dart';
 import 'user_service.dart';
+import 'vehicle_service.dart';
 
 class AuthService {
   // ═══════════════════════════════════════════════════════
@@ -86,6 +87,8 @@ class AuthService {
         // ── Persist auth data ──
         if (token != null) await _saveToken(token);
         if (user != null) await UserService.saveUser(user);
+        // ── FIX: drop any previous driver's vehicle cache ──
+        await VehicleService.clearVehicleCache();
         await UserService.saveRoleName(roleName);
 
         // ── Save device info for background location service ──
@@ -227,11 +230,15 @@ class AuthService {
     return token != null && token.isNotEmpty;
   }
 
-  static Future<void> logout() async {
+    static Future<void> logout() async {
     await BackgroundLocationService.instance.stop();
+
+    // ── FIX: clear vehicle cache so next driver never sees this car ──
+    await VehicleService.clearVehicleCache();
 
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove('auth_token');
     await UserService.clearUser();
+    print('[AUTH_SERVICE] Logout complete — vehicle cache cleared');
   }
 }

@@ -78,52 +78,24 @@ class _VehicleScreenState extends State<VehicleScreen>
   // Data loading: Cache-first, stale-while-revalidate
   // ─────────────────────────────────────────────────────
 
-  /// Entry point: tries cache immediately, then network only if stale/missing.
+   // ─────────────────────────────────────────────────────
+  // Data loading: Cache-first, scoped to current driver
+  // ─────────────────────────────────────────────────────
+
+  /// Entry point: cache only if it belongs to THIS driver, then network.
   Future<void> _loadVehicle() async {
     setState(() {
       _isLoading = true;
       _hasError = false;
     });
 
-    // 1. Load from local cache instantly
-    final cached = await VehicleService.getCachedVehicle();
-    final cacheAge = await VehicleService.getCacheAge();
-
-    if (cached != null && mounted) {
-      setState(() {
-        _vehicle = cached;
-        _isLoading = false;
-      });
-      _animationController.forward();
-      print('[VehicleScreen] Loaded from cache, age: ${cacheAge?.inMinutes ?? 0}min');
-    }
-
-    // 2. Decide whether network is necessary
-    final bool cacheMissing = cached == null;
-    final bool cacheStale =
-        cacheAge == null || cacheAge > _cacheMaxAge;
-
-    if (cacheMissing || cacheStale) {
-      print('[VehicleScreen] Cache stale/missing — fetching from network');
-      await _fetchFromNetwork();
-    } else {
-      print('[VehicleScreen] Cache fresh — skipping network request');
-    }
-  }
-
-  /// Always hits the backend. Used by pull-to-refresh and when cache is stale.
-  Future<void> _fetchFromNetwork() async {
-    // Only block UI with loading if we have nothing to show yet
-    if (_vehicle == null) {
-      setState(() => _isLoading = true);
-    }
-    _hasError = false;
-
     final user = await UserService.getUser();
     final driverId = user?['id']?.toString();
 
+    print('[VehicleScreen] _loadVehicle driverId=$driverId');
+
     if (driverId == null || driverId.isEmpty) {
-      print('[VehicleScreen] No driver_id found in user data');
+      print('[VehicleScreen] No driver_id — empty state');
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -133,10 +105,46 @@ class _VehicleScreenState extends State<VehicleScreen>
       return;
     }
 
+    // 1. Load from cache ONLY for this driver
+    final cached = await VehicleService.getCachedVehicle(driverId: driverId);
+    final cacheAge = await VehicleService.getCacheAge();
+
+    if (cached != null && mounted) {
+      setState(() {
+        _vehicle = cached;
+        _isLoading = false;
+      });
+      _animationController.forward();
+      print(
+        '[VehicleScreen] Showing cache: id=${cached.id} '
+        'name=${cached.displayName} age=${cacheAge?.inMinutes ?? 0}min',
+      );
+    }
+
+    // 2. Network if missing or stale
+    final bool cacheMissing = cached == null;
+    final bool cacheStale = cacheAge == null || cacheAge > _cacheMaxAge;
+
+    if (cacheMissing || cacheStale) {
+      print('[VehicleScreen] Cache stale/missing — fetching network');
+      await _fetchFromNetwork(driverId);
+    } else {
+      print('[VehicleScreen] Cache fresh for this driver — skip network');
+    }
+  }
+
+  /// Always hits the backend. Validates assignment → vehicle for [driverId].
+  Future<void> _fetchFromNetwork(String driverId) async {
+    if (_vehicle == null) {
+      setState(() => _isLoading = true);
+    }
+    _hasError = false;
+
     print('[VehicleScreen] Fetching assignments for driver: $driverId');
 
-    // ── Step 1: Get driver assignments ──
-    final assignmentResult = await VehicleService.getDriverAssignments(driverId);
+    // ── Step 1: assignments ──
+    final assignmentResult =
+        await VehicleService.getDriverAssignments(driverId);
 
     if (!mounted) return;
 
@@ -148,14 +156,9 @@ class _VehicleScreenState extends State<VehicleScreen>
       return;
     }
 
-    // Parse assignment response
-    final assignmentData = assignmentResult['data'] as Map<String, dynamic>?;
-    final type = assignmentData?['type'] as String?;
-    final data = assignmentData?['data'] as Map<String, dynamic>?;
-
-    // No active assignment → clear cache and show empty state
-    if (type != 'ACTIVE_ASSIGNMENT' || data == null) {
-      print('[VehicleScreen] No active assignment found (type: $type)');
+    final body = assignmentResult['data'];
+    if (body is! Map<String, dynamic>) {
+      print('[VehicleScreen] Unexpected assignment body type: $body');
       await VehicleService.clearVehicleCache();
       if (mounted) {
         setState(() {
@@ -166,20 +169,38 @@ class _VehicleScreenState extends State<VehicleScreen>
       return;
     }
 
-    final vehiculeId = data['vehicule_id'];
+    // ── FIX: robust vehicule_id extraction (handles list + object shapes) ──
+    final vehiculeId = VehicleService.extractVehiculeId(body);
+
     if (vehiculeId == null) {
-      print('[VehicleScreen] No vehicule_id in assignment data');
+      print('[VehicleScreen] No active assignment for driver=$driverId');
+      print('[VehicleScreen] Raw assignment body: $body');
       await VehicleService.clearVehicleCache();
       if (mounted) {
-        setState(() => _isLoading = false);
+        setState(() {
+          _isLoading = false;
+          _vehicle = null;
+        });
       }
       return;
     }
 
-    print('[VehicleScreen] Found vehicule_id: $vehiculeId');
+    print('[VehicleScreen] Assigned vehicule_id=$vehiculeId for driver=$driverId');
 
-    // ── Step 2: Get vehicle details by vehicule_id ──
-    final vehicleResult = await VehicleService.getVehicleById(vehiculeId as int);
+    // ── If cache shows a DIFFERENT vehicle id, drop it immediately ──
+    if (_vehicle != null && _vehicle!.id != vehiculeId) {
+      print(
+        '[VehicleScreen] Cache vehicle id=${_vehicle!.id} != assigned '
+        '$vehiculeId — clearing UI until network returns',
+      );
+      setState(() => _vehicle = null);
+    }
+
+    // ── Step 2: vehicle details ──
+    final vehicleResult = await VehicleService.getVehicleById(
+      vehiculeId,
+      driverId: driverId,
+    );
 
     if (!mounted) return;
 
@@ -191,7 +212,10 @@ class _VehicleScreenState extends State<VehicleScreen>
         _hasError = false;
       });
       _animationController.forward();
-      print('[VehicleScreen] Vehicle refreshed from network: ${vehicle?.displayName}');
+      print(
+        '[VehicleScreen] Vehicle from network: id=${vehicle?.id} '
+        'name=${vehicle?.displayName} plate=${vehicle?.immatriculation}',
+      );
     } else {
       _handleNetworkFailure(
         vehicleResult['message']?.toString() ?? 'Failed to load vehicle',
@@ -199,12 +223,12 @@ class _VehicleScreenState extends State<VehicleScreen>
     }
   }
 
-  /// Handles network errors gracefully: if cached data exists we keep it.
+  /// Handles network errors: keep cache only if it is for this driver.
   void _handleNetworkFailure(String message) {
     if (_vehicle != null) {
-      // Cached data available — stay on it, show subtle indicator
       print('[VehicleScreen] Network error, keeping cached data: $message');
       if (mounted) {
+        setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
             content: const Row(
@@ -224,7 +248,6 @@ class _VehicleScreenState extends State<VehicleScreen>
         );
       }
     } else {
-      // No cache — full error state
       setState(() {
         _hasError = true;
         _errorMessage = message;
@@ -234,12 +257,16 @@ class _VehicleScreenState extends State<VehicleScreen>
     }
   }
 
-  // ── Pull-to-refresh handler: ALWAYS forces network fetch ──
+  // ── Pull-to-refresh: always network ──
   Future<void> _onRefresh() async {
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
 
-    await _fetchFromNetwork();
+    final user = await UserService.getUser();
+    final driverId = user?['id']?.toString();
+    if (driverId != null && driverId.isNotEmpty) {
+      await _fetchFromNetwork(driverId);
+    }
 
     if (mounted) {
       setState(() => _isRefreshing = false);
