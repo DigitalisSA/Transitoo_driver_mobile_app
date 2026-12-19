@@ -1,6 +1,8 @@
 // lib/screens/home_screen.dart
 // Map-first home screen with bottom booking sheet.
-// FULLY LOCALIZED.
+// FULLY LOCALIZED: name fallback, active-delivery errors, heartbeat
+// failure copy, date formatting (today/yesterday/month names), empty
+// states and activity-card labels all resolve from AppLocalizations.
 // OPTIMIZED: Cache-first loading via HomeDataService. Instant paint from
 //            SharedPreferences. Network only called when cache is stale.
 import 'dart:async';
@@ -10,11 +12,13 @@ import 'package:driver_app/core/services/driver_service.dart';
 import 'package:driver_app/core/services/home_data_service.dart';
 import 'package:driver_app/core/services/stats_service.dart';
 import 'package:driver_app/core/widgets/bottom_nav_bar.dart';
+import 'package:driver_app/screens/wallet_screen.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:geolocator/geolocator.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:shared_preferences/shared_preferences.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/device_service.dart';
 import '../core/services/geocoding_service.dart';
@@ -23,6 +27,7 @@ import '../core/services/order_service.dart';
 import '../core/services/user_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
+import '../core/services/vehicle_service.dart';
 import '../core/utils/currency_formatter.dart';
 import '../core/widgets/main_layout.dart';
 import 'profile_screen.dart';
@@ -75,6 +80,11 @@ class _HomeScreenState extends State<HomeScreen>
   // ── Client visibility (driver toggle) ──
   _AvailabilityState _availabilityState = _AvailabilityState.offline;
   bool _isToggling = false;
+  String? _roleName;
+
+  // ── Vehicle assignment gate (null = unknown) ──
+  bool? _hasVehicle;
+
   String? _activeOrderId;
   Map<String, dynamic>? _activeOrderData;
 
@@ -84,9 +94,10 @@ class _HomeScreenState extends State<HomeScreen>
   final MapController _mapController = MapController();
   StreamSubscription<Position>? _positionStream;
 
-  // User data
-  String _userFirstName = 'Driver';
-  String _userFullName = 'Driver';
+  // User data — empty until loaded; the UI shows the LOCALIZED
+  // driverDefault fallback instead of a hardcoded English name.
+  String _userFirstName = '';
+  String _userFullName = '';
   String? _driverId;
   String? _authToken;
 
@@ -115,6 +126,8 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   void initState() {
     super.initState();
+    _loadUserRole();
+
     // Observe app lifecycle to detect when the app is fully closed/killed
     WidgetsBinding.instance.addObserver(this);
 
@@ -139,11 +152,15 @@ class _HomeScreenState extends State<HomeScreen>
     _loadUserData();
   }
 
+  Future<void> _loadUserRole() async {
+    _roleName = await UserService.getRoleName();
+    if (mounted) setState(() {});
+  }
+
   @override
   void dispose() {
     // Remove lifecycle observer
     WidgetsBinding.instance.removeObserver(this);
-
     _pulseController.dispose();
     _positionStream?.cancel();
     _gpsCheckTimer?.cancel();
@@ -193,7 +210,6 @@ class _HomeScreenState extends State<HomeScreen>
           token: token,
           availabilityStatus: 'OFFLINE',
         );
-
         if (result['success'] == true) {
           print(
             '[HomeScreen] Successfully sent OFFLINE request on termination.',
@@ -213,21 +229,117 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  void _goToActiveDelivery() {
+  Future<void> _checkAndShowWalletModal() async {
+    if (_roleName == 'DRIVER_FREELANCE') {
+      final prefs = await SharedPreferences.getInstance();
+      final hasSeen = prefs.getBool('has_seen_wallet_info') ?? false;
+      if (!hasSeen && mounted) {
+        await prefs.setBool(
+          'has_seen_wallet_info',
+          true,
+        ); // <-- ENSURES IT SHOWS ONLY ONCE
+        Future.delayed(const Duration(milliseconds: 800), () {
+          if (mounted) _showWalletInfoModal();
+        });
+      }
+    }
+  }
+
+  void _showWalletInfoModal() {
+    final loc = AppLocalizations.of(context);
+    showDialog(
+      context: context,
+      barrierDismissible: false,
+      builder: (ctx) => Dialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        child: Padding(
+          padding: const EdgeInsets.all(24),
+          child: Column(
+            mainAxisSize: MainAxisSize.min,
+            children: [
+              Container(
+                width: 64,
+                height: 64,
+                decoration: BoxDecoration(
+                  color: AppColors.fleetGreen.withValues(alpha: 0.12),
+                  shape: BoxShape.circle,
+                ),
+                child: const Icon(
+                  LucideIcons.wallet,
+                  size: 32,
+                  color: AppColors.fleetGreen,
+                ),
+              ),
+              const SizedBox(height: 16),
+              Text(
+                loc.walletInfoTitle,
+                style: AppTypography.headlineMd,
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 12),
+              Text(
+                loc.walletInfoMessage,
+                style: AppTypography.bodySm.copyWith(
+                  color: AppColors.onSurfaceVariant,
+                  height: 1.5,
+                ),
+                textAlign: TextAlign.center,
+              ),
+              const SizedBox(height: 24),
+              SizedBox(
+                width: double.infinity,
+                height: 48,
+                child: ElevatedButton(
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    Navigator.of(context).push(
+                      MaterialPageRoute(
+                        builder: (_) => const WalletScreen(),
+                      ),
+                    ); // <-- NAVIGATES TO WALLET SCREEN
+                  },
+                  style: ElevatedButton.styleFrom(
+                    backgroundColor: AppColors.deepNavy,
+                    shape: RoundedRectangleBorder(
+                      borderRadius: BorderRadius.circular(12),
+                    ),
+                  ),
+                  child: Text(
+                    loc.gotIt,
+                    style: AppTypography.labelLg.copyWith(
+                      color: Colors.white,
+                    ),
+                  ),
+                ),
+              ),
+            ],
+          ),
+        ),
+      ),
+    );
+  }
+
+  Future<void> _goToActiveDelivery() async {
     if (_activeOrderData == null) {
-      _showErrorSnackBar('No active delivery found');
+      _showErrorSnackBar(AppLocalizations.of(context).noActiveDelivery);
       return;
     }
     try {
       final request = DriverRequest.fromJson(_activeOrderData!);
-      Navigator.of(context).push(
+      await Navigator.of(context).push(
         MaterialPageRoute(
           builder: (_) => ActiveDeliveryScreen(request: request),
         ),
       );
+      // ★ Refresh availability + active-order link immediately.
+      if (mounted) await _syncAvailabilityState();
     } catch (e) {
       print('[HomeScreen] _goToActiveDelivery error: $e');
-      _showErrorSnackBar('Could not open active delivery');
+      if (mounted) {
+        _showErrorSnackBar(AppLocalizations.of(context).couldNotOpenDelivery);
+      }
     }
   }
 
@@ -240,6 +352,7 @@ class _HomeScreenState extends State<HomeScreen>
       'DRIVER_ARRIVING',
       'DRIVER_ARRIVED',
       'PICKED_UP',
+      'IN_PROGRESS',
       'IN_TRANSIT',
       'ARRIVED_DESTINATION',
     ].contains(status);
@@ -253,6 +366,7 @@ class _HomeScreenState extends State<HomeScreen>
     await Future.wait([
       _loadStats(forceNetwork: true),
       _loadRecentOrders(forceNetwork: true),
+      _refreshVehicleAssignment(force: true),
       _refreshLocation(),
       _syncAvailabilityState(),
     ]);
@@ -275,7 +389,7 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  /// NEW: reads the real backend state. If an active order exists → busy.
+  /// Reads the real backend state. If an active order exists → busy.
   /// Otherwise falls back to the local persisted AVAILABLE / OFFLINE flag.
   Future<void> _syncAvailabilityState() async {
     if (_driverId == null || _authToken == null) return;
@@ -283,12 +397,11 @@ class _HomeScreenState extends State<HomeScreen>
       final result = await OrderService.getOrders(token: _authToken!);
       if (result['success'] == true && result['data'] != null) {
         final orders = (result['data'] as List).cast<Map<String, dynamic>>();
-        final activeOrder =
-            orders.where((o) {
-              final status = o['status']?.toString() ?? '';
-              final driverId = o['driverId']?.toString();
-              return driverId == _driverId && _isActiveOrderStatus(status);
-            }).firstOrNull;
+        final activeOrder = orders.where((o) {
+          final status = o['status']?.toString() ?? '';
+          final driverId = o['driverId']?.toString();
+          return driverId == _driverId && _isActiveOrderStatus(status);
+        }).firstOrNull;
 
         if (activeOrder != null) {
           if (mounted) {
@@ -312,13 +425,11 @@ class _HomeScreenState extends State<HomeScreen>
           await BackgroundLocationService.instance.getOnlineState();
       if (mounted) {
         setState(
-          () =>
-              _availabilityState =
-                  wasAvailable
-                      ? _AvailabilityState.available
-                      : _AvailabilityState.offline,
+          () => _availabilityState = wasAvailable
+              ? _AvailabilityState.available
+              : _AvailabilityState.offline,
         );
-        _activeOrderData = null; // ← NEW
+        _activeOrderData = null;
         _activeOrderId = null;
       }
       await HomeDataService.cacheAvailability(wasAvailable);
@@ -339,10 +450,13 @@ class _HomeScreenState extends State<HomeScreen>
 
     if (mounted && cachedUser != null) {
       setState(() {
-        _userFirstName = cachedUser['firstName']!;
-        _userFullName = cachedUser['fullName']!;
+        final cachedFirst = cachedUser['firstName'] ?? '';
+        final cachedFull = cachedUser['fullName'] ?? '';
+        if (cachedFirst.isNotEmpty) _userFirstName = cachedFirst;
+        if (cachedFull.isNotEmpty) _userFullName = cachedFull;
       });
     }
+
     if (mounted && cachedStats != null) {
       setState(() {
         _trips = (cachedStats['trips'] as num).toInt();
@@ -350,36 +464,34 @@ class _HomeScreenState extends State<HomeScreen>
         _statsLoading = false;
       });
     }
+
     if (mounted && cachedOrders != null) {
-      _recentOrders =
-          cachedOrders
-              .map(
-                (o) => _RecentOrderDisplay(
-                  orderId: o['orderId']?.toString() ?? '',
-                  price: _parseDouble(o['price']) ?? 0,
-                  distanceKm: _parseDouble(o['distanceKm']) ?? 0,
-                  durationMinutes:
-                      o['durationMinutes'] != null
-                          ? (o['durationMinutes'] as num).round()
-                          : null,
-                  status: o['status']?.toString() ?? '',
-                  createdAt:
-                      DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
+      _recentOrders = cachedOrders
+          .map(
+            (o) => _RecentOrderDisplay(
+              orderId: o['orderId']?.toString() ?? '',
+              price: _parseDouble(o['price']) ?? 0,
+              distanceKm: _parseDouble(o['distanceKm']) ?? 0,
+              durationMinutes: o['durationMinutes'] != null
+                  ? (o['durationMinutes'] as num).round()
+                  : null,
+              status: o['status']?.toString() ?? '',
+              createdAt:
+                  DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
                       DateTime.now(),
-                  pickupAddress: o['pickupAddress']?.toString() ?? '',
-                  dropoffAddress: o['dropoffAddress']?.toString() ?? '',
-                ),
-              )
-              .toList();
+              pickupAddress: o['pickupAddress']?.toString() ?? '',
+              dropoffAddress: o['dropoffAddress']?.toString() ?? '',
+            ),
+          )
+          .toList();
       setState(() => _ordersLoading = false);
     }
+
     if (mounted && cachedAvailability != null) {
       setState(
-        () =>
-            _availabilityState =
-                cachedAvailability
-                    ? _AvailabilityState.available
-                    : _AvailabilityState.offline,
+        () => _availabilityState = cachedAvailability
+            ? _AvailabilityState.available
+            : _AvailabilityState.offline,
       );
     }
 
@@ -388,8 +500,8 @@ class _HomeScreenState extends State<HomeScreen>
     final firstName = await UserService.getFirstName();
     final user = await UserService.getUser();
     final token = await AuthService.getToken();
-
     if (!mounted) return;
+
     setState(() {
       if (firstName != null && firstName.isNotEmpty) _userFirstName = firstName;
       if (fullName != null && fullName.isNotEmpty) _userFullName = fullName;
@@ -400,11 +512,16 @@ class _HomeScreenState extends State<HomeScreen>
     // Cache user names for next launch
     await HomeDataService.cacheUser(_userFirstName, _userFullName);
 
+    // Warm the assignment cache (non-blocking) → powers the card hint,
+    // the toggle gate and the Vehicle tab without extra requests.
+    _refreshVehicleAssignment();
+
     // 3. Conditionally fetch from network (stale-while-revalidate)
     final needStats =
         cachedStats == null || await HomeDataService.isStatsCacheStale();
     final needOrders =
         cachedOrders == null || await HomeDataService.isOrdersCacheStale();
+
     if (needStats) await _loadStats();
     if (needOrders) await _loadRecentOrders();
 
@@ -421,6 +538,8 @@ class _HomeScreenState extends State<HomeScreen>
         _authToken != null) {
       await _syncAvailabilityFromServer();
     }
+
+    _checkAndShowWalletModal();
   }
 
   // ─────────────────────────────────────────────────────
@@ -436,12 +555,14 @@ class _HomeScreenState extends State<HomeScreen>
         deviceInfo: deviceInfo,
       );
       await BackgroundLocationService.instance.start();
-      final heartbeatOk = await BackgroundLocationService.instance
-          .sendHeartbeat(
-            driverId: _driverId!,
-            token: _authToken!,
-            deviceInfo: deviceInfo ?? {},
-          );
+
+      final heartbeatOk =
+          await BackgroundLocationService.instance.sendHeartbeat(
+        driverId: _driverId!,
+        token: _authToken!,
+        deviceInfo: deviceInfo ?? {},
+      );
+
       if (heartbeatOk) {
         setState(() => _isTracking = true);
         print('[HomeScreen] Device tracking started — heartbeats active');
@@ -502,22 +623,44 @@ class _HomeScreenState extends State<HomeScreen>
     }
 
     final goingAvailable = _availabilityState == _AvailabilityState.offline;
-
-    if (goingAvailable) {
-      final gpsEnabled = await Geolocator.isLocationServiceEnabled();
-      if (!gpsEnabled) {
-        if (mounted) setState(() => _gpsEnabled = false);
-        _showGpsWarningDialog();
-        return;
-      }
-    }
-
     setState(() => _isToggling = true);
+
     try {
       if (goingAvailable) {
-        // 1) Ensure tracking + heartbeat so device becomes ONLINE
-        await _startDeviceTracking();
+        // ── 1) VEHICLE GATE (before GPS: the real blocker first) ──
+        final assignment = await VehicleService.checkAssignment(_driverId!);
+        if (!mounted) return;
 
+        if (assignment == null) {
+          // Can't verify (offline, nothing cached) → connection error,
+          // NOT a GPS error and NOT "no vehicle".
+          _showErrorSnackBar(loc.connectionError);
+          return;
+        }
+
+        if (!assignment.hasVehicle) {
+          setState(() => _hasVehicle = false);
+          // Blocking modal (opaque barrier) + automatic 15 s ping.
+          final assigned = await _showNoVehicleAssignedDialog();
+          if (!mounted) return;
+          if (assigned != true) return; // driver closed → stay offline
+          setState(() => _hasVehicle = true);
+          _showSuccessSnackBar(loc.vehicleAssignedSuccess);
+          // Vehicle now assigned → continue going online automatically.
+        } else {
+          setState(() => _hasVehicle = true);
+        }
+
+        // ── 2) GPS (now only fails for real GPS problems) ──
+        final gpsEnabled = await Geolocator.isLocationServiceEnabled();
+        if (!gpsEnabled) {
+          if (mounted) setState(() => _gpsEnabled = false);
+          _showGpsWarningDialog();
+          return;
+        }
+
+        // ── 3) Tracking + heartbeat + ONLINE + AVAILABLE (unchanged) ──
+        await _startDeviceTracking();
         Map<String, dynamic>? deviceInfo;
         try {
           deviceInfo = await DeviceService.getDeviceInfo();
@@ -532,32 +675,21 @@ class _HomeScreenState extends State<HomeScreen>
 
         if (!heartbeatOk) {
           if (mounted) {
-            _showErrorSnackBar(
-              loc.backendMessage(
-                'Impossible de vous rendre visible. Vérifiez le GPS et réessayez.',
-              ),
-            );
+            // LOCALIZED (was a hardcoded French string).
+            _showErrorSnackBar(loc.cannotGoOnline);
           }
           return;
         }
 
-        // 2) Explicitly mark device ONLINE (backend gate for AVAILABLE)
         await DriverService.updateOnlineStatus(
           driverId: _driverId!,
           token: _authToken!,
           isOnline: true,
         );
-
-        // Small delay so DB reflects ONLINE before availability
         await Future.delayed(const Duration(milliseconds: 400));
-
-        // 3) Now request AVAILABLE
         await _setAvailability('AVAILABLE');
       } else {
-        // Not visible for clients — do NOT send "OFFLINE" as availability
         await _setAvailability('OFFLINE');
-        // Optional: keep device ONLINE for tracking, or set offline:
-        // await DriverService.updateOnlineStatus(... isOnline: false);
       }
     } catch (e) {
       print('[HomeScreen] Toggle error: $e');
@@ -565,6 +697,38 @@ class _HomeScreenState extends State<HomeScreen>
     } finally {
       if (mounted) setState(() => _isToggling = false);
     }
+  }
+
+  Future<bool?> _showNoVehicleAssignedDialog() {
+    return showDialog<bool>(
+      context: context,
+      barrierDismissible: false,
+      // Near-opaque barrier: hides the home content behind the message.
+      barrierColor: AppColors.deepNavy.withOpacity(0.97),
+      builder: (_) => _NoVehicleAssignedDialog(driverId: _driverId!),
+    );
+  }
+
+  void _showSuccessSnackBar(String message) {
+    ScaffoldMessenger.of(context).showSnackBar(
+      SnackBar(
+        content: Text(message),
+        backgroundColor: AppColors.fleetGreen,
+        behavior: SnackBarBehavior.floating,
+        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+        duration: const Duration(seconds: 3),
+      ),
+    );
+  }
+
+  Future<void> _refreshVehicleAssignment({bool force = false}) async {
+    if (_driverId == null) return;
+    final a = await VehicleService.checkAssignment(
+      _driverId!,
+      forceRefresh: force,
+    );
+    if (!mounted || a == null) return;
+    setState(() => _hasVehicle = a.hasVehicle);
   }
 
   Future<void> _syncAvailabilityFromServer() async {
@@ -575,9 +739,9 @@ class _HomeScreenState extends State<HomeScreen>
     );
     if (device == null || !mounted) return;
 
-    final avail = (device['availability_status'] ?? '').toString().toUpperCase();
+    final avail =
+        (device['availability_status'] ?? '').toString().toUpperCase();
     final online = (device['online_status'] ?? '').toString().toUpperCase();
-
     print('[HomeScreen] Server status online=$online availability=$avail');
 
     // UI follows server; driver still controls toggle. Do not auto-call AVAILABLE.
@@ -585,7 +749,8 @@ class _HomeScreenState extends State<HomeScreen>
       if (avail == 'AVAILABLE') {
         _availabilityState = _AvailabilityState.available;
       } else {
-        _availabilityState = _AvailabilityState.offline; // means "not available"
+        _availabilityState =
+            _AvailabilityState.offline; // means "not available"
       }
     });
     await HomeDataService.cacheAvailability(avail == 'AVAILABLE');
@@ -636,9 +801,6 @@ class _HomeScreenState extends State<HomeScreen>
     }
   }
 
-  // ─────────────────────────────────────────────────────
-  // Recent Orders — with optional forceNetwork
-  // ─────────────────────────────────────────────────────
   Future<void> _loadRecentOrders({bool forceNetwork = false}) async {
     if (_driverId == null || _authToken == null) {
       if (mounted) setState(() => _ordersLoading = false);
@@ -648,26 +810,24 @@ class _HomeScreenState extends State<HomeScreen>
     if (!forceNetwork) {
       final cached = await HomeDataService.getCachedOrders();
       if (cached != null) {
-        _recentOrders =
-            cached
-                .map(
-                  (o) => _RecentOrderDisplay(
-                    orderId: o['orderId']?.toString() ?? '',
-                    price: _parseDouble(o['price']) ?? 0,
-                    distanceKm: _parseDouble(o['distanceKm']) ?? 0,
-                    durationMinutes:
-                        o['durationMinutes'] != null
-                            ? (o['durationMinutes'] as num).round()
-                            : null,
-                    status: o['status']?.toString() ?? '',
-                    createdAt:
-                        DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
+        _recentOrders = cached
+            .map(
+              (o) => _RecentOrderDisplay(
+                orderId: o['orderId']?.toString() ?? '',
+                price: _parseDouble(o['price']) ?? 0,
+                distanceKm: _parseDouble(o['distanceKm']) ?? 0,
+                durationMinutes: o['durationMinutes'] != null
+                    ? (o['durationMinutes'] as num).round()
+                    : null,
+                status: o['status']?.toString() ?? '',
+                createdAt:
+                    DateTime.tryParse(o['createdAt']?.toString() ?? '') ??
                         DateTime.now(),
-                    pickupAddress: o['pickupAddress']?.toString() ?? '',
-                    dropoffAddress: o['dropoffAddress']?.toString() ?? '',
-                  ),
-                )
-                .toList();
+                pickupAddress: o['pickupAddress']?.toString() ?? '',
+                dropoffAddress: o['dropoffAddress']?.toString() ?? '',
+              ),
+            )
+            .toList();
         if (mounted) setState(() => _ordersLoading = false);
         if (!await HomeDataService.isOrdersCacheStale()) {
           print('[HomeScreen] Orders cache fresh — skipping network');
@@ -684,14 +844,18 @@ class _HomeScreenState extends State<HomeScreen>
         setState(() => _ordersLoading = false);
         return;
       }
-      final allOrders =
-          (result['data'] as List)
-              .map((e) => e as Map<String, dynamic>)
-              .toList();
-      final driverOrders =
-          allOrders
-              .where((o) => o['driverId']?.toString() == _driverId)
-              .toList();
+
+      // Capture BEFORE the async loop (safe context use).
+      final loc = AppLocalizations.of(context);
+      final lang = Localizations.localeOf(context).languageCode;
+
+      final allOrders = (result['data'] as List)
+          .map((e) => e as Map<String, dynamic>)
+          .toList();
+      final driverOrders = allOrders
+          .where((o) => o['driverId']?.toString() == _driverId)
+          .toList();
+
       driverOrders.sort((a, b) {
         final aDate =
             DateTime.tryParse(a['createdAt']?.toString() ?? '') ?? DateTime(0);
@@ -699,23 +863,41 @@ class _HomeScreenState extends State<HomeScreen>
             DateTime.tryParse(b['createdAt']?.toString() ?? '') ?? DateTime(0);
         return bDate.compareTo(aDate);
       });
+
       final recent = driverOrders.take(2).toList();
       final displayOrders = <_RecentOrderDisplay>[];
+
       for (final order in recent) {
         final pLat = _parseDouble(order['pickupLat']);
         final pLng = _parseDouble(order['pickupLng']);
         final dLat = _parseDouble(order['dropoffLat']);
         final dLng = _parseDouble(order['dropoffLng']);
-        String pickupAddr = 'Pickup location';
-        String dropoffAddr = 'Drop-off location';
+
+        // Geocoder returns NULL on failure → localized label fallback,
+        // and the next refresh retries the real address.
+        String pickupAddr = loc.pickup;
+        String dropoffAddr = loc.delivery;
+
         if (pLat != null && pLng != null) {
-          pickupAddr = await GeocodingService.reverseGeocode(pLat, pLng);
+          pickupAddr = await GeocodingService.reverseGeocode(
+                pLat,
+                pLng,
+                languageCode: lang,
+              ) ??
+              pickupAddr;
         }
         if (!mounted) return;
+
         if (dLat != null && dLng != null) {
-          dropoffAddr = await GeocodingService.reverseGeocode(dLat, dLng);
+          dropoffAddr = await GeocodingService.reverseGeocode(
+                dLat,
+                dLng,
+                languageCode: lang,
+              ) ??
+              dropoffAddr;
         }
         if (!mounted) return;
+
         displayOrders.add(
           _RecentOrderDisplay(
             orderId: order['id']?.toString() ?? '',
@@ -725,18 +907,19 @@ class _HomeScreenState extends State<HomeScreen>
             status: order['status']?.toString() ?? '',
             createdAt:
                 DateTime.tryParse(order['createdAt']?.toString() ?? '') ??
-                DateTime.now(),
+                    DateTime.now(),
             pickupAddress: pickupAddr,
             dropoffAddress: dropoffAddr,
           ),
         );
       }
+
       if (!mounted) return;
       setState(() {
         _recentOrders = displayOrders;
         _ordersLoading = false;
       });
-      // Cache display orders
+
       await HomeDataService.cacheOrders(
         displayOrders
             .map(
@@ -784,11 +967,11 @@ class _HomeScreenState extends State<HomeScreen>
       if (!mounted) return;
       final wasEnabled = _gpsEnabled;
       setState(() => _gpsEnabled = enabled);
+
       if (!enabled) {
         if (!_gpsDialogShowing) {
           final now = DateTime.now();
-          final canShow =
-              _lastGpsWarningDismissed == null ||
+          final canShow = _lastGpsWarningDismissed == null ||
               now.difference(_lastGpsWarningDismissed!).inSeconds >=
                   _gpsWarningCooldownSeconds;
           if (canShow) _showGpsWarningDialog();
@@ -811,59 +994,58 @@ class _HomeScreenState extends State<HomeScreen>
     showDialog(
       context: context,
       barrierDismissible: false,
-      builder:
-          (ctx) => AlertDialog(
-            shape: RoundedRectangleBorder(
-              borderRadius: BorderRadius.circular(20),
-            ),
-            icon: Container(
-              width: 56,
-              height: 56,
-              decoration: BoxDecoration(
-                color: AppColors.navOrange.withOpacity(0.12),
-                shape: BoxShape.circle,
-              ),
-              child: const Icon(
-                LucideIcons.map_pin_off,
-                size: 28,
-                color: AppColors.navOrange,
-              ),
-            ),
-            title: Text(
-              loc.gpsRequired,
-              style: AppTypography.headlineMd,
-              textAlign: TextAlign.center,
-            ),
-            content: Text(
-              loc.gpsRequiredMessage,
-              style: AppTypography.bodySm.copyWith(
-                color: AppColors.onSurfaceVariant,
-                height: 1.5,
-              ),
-              textAlign: TextAlign.center,
-            ),
-            actionsAlignment: MainAxisAlignment.center,
-            actions: [
-              SizedBox(
-                width: double.infinity,
-                child: ElevatedButton(
-                  onPressed: () => Navigator.of(ctx).pop(),
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.deepNavy,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(14),
-                    ),
-                    padding: const EdgeInsets.symmetric(vertical: 14),
-                  ),
-                  child: Text(
-                    loc.ok,
-                    style: AppTypography.labelLg.copyWith(color: Colors.white),
-                  ),
-                ),
-              ),
-            ],
+      builder: (ctx) => AlertDialog(
+        shape: RoundedRectangleBorder(
+          borderRadius: BorderRadius.circular(20),
+        ),
+        icon: Container(
+          width: 56,
+          height: 56,
+          decoration: BoxDecoration(
+            color: AppColors.navOrange.withOpacity(0.12),
+            shape: BoxShape.circle,
           ),
+          child: const Icon(
+            LucideIcons.map_pin_off,
+            size: 28,
+            color: AppColors.navOrange,
+          ),
+        ),
+        title: Text(
+          loc.gpsRequired,
+          style: AppTypography.headlineMd,
+          textAlign: TextAlign.center,
+        ),
+        content: Text(
+          loc.gpsRequiredMessage,
+          style: AppTypography.bodySm.copyWith(
+            color: AppColors.onSurfaceVariant,
+            height: 1.5,
+          ),
+          textAlign: TextAlign.center,
+        ),
+        actionsAlignment: MainAxisAlignment.center,
+        actions: [
+          SizedBox(
+            width: double.infinity,
+            child: ElevatedButton(
+              onPressed: () => Navigator.of(ctx).pop(),
+              style: ElevatedButton.styleFrom(
+                backgroundColor: AppColors.deepNavy,
+                foregroundColor: Colors.white,
+                shape: RoundedRectangleBorder(
+                  borderRadius: BorderRadius.circular(14),
+                ),
+                padding: const EdgeInsets.symmetric(vertical: 14),
+              ),
+              child: Text(
+                loc.ok,
+                style: AppTypography.labelLg.copyWith(color: Colors.white),
+              ),
+            ),
+          ),
+        ],
+      ),
     ).then((_) {
       _gpsDialogShowing = false;
       _lastGpsWarningDismissed = DateTime.now();
@@ -897,11 +1079,13 @@ class _HomeScreenState extends State<HomeScreen>
     final position = await LocationService.getCurrentPosition();
     if (position == null) return;
     if (!mounted) return;
+
     setState(() {
       _currentPosition = LatLng(position.latitude, position.longitude);
       _gpsEnabled = true;
     });
     _mapController.move(_currentPosition!, 15.0);
+
     _positionStream?.cancel();
     _positionStream = LocationService.getPositionStream().listen((position) {
       if (!mounted) return;
@@ -916,64 +1100,44 @@ class _HomeScreenState extends State<HomeScreen>
   // ─────────────────────────────────────────────────────
   void _handleNavTap(BuildContext context, int index, String routeName) {
     if (index == 0) return;
-    final loc = AppLocalizations.of(context);
     switch (routeName) {
+      case '/wallet':
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const WalletScreen()),
+        );
+        break;
       case '/vehicle':
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const VehicleScreen()));
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const VehicleScreen()),
+        );
         break;
       case '/profile':
-        Navigator.of(
-          context,
-        ).push(MaterialPageRoute(builder: (_) => const ProfileScreen()));
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const ProfileScreen()),
+        );
         break;
     }
   }
 
-  void _showComingSoon(BuildContext context, String feature) {
-    final loc = AppLocalizations.of(context);
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text(loc.comingSoon(feature)),
-        backgroundColor: AppColors.deepNavy,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
-
   // ─────────────────────────────────────────────────────
-  // Date formatting
+  // Date formatting — LOCALIZED (today / yesterday / month names)
   // ─────────────────────────────────────────────────────
   String _formatOrderDate(DateTime dt) {
+    final loc = AppLocalizations.of(context);
     final local = dt.toLocal();
     final now = DateTime.now();
     final today = DateTime(now.year, now.month, now.day);
     final orderDate = DateTime(local.year, local.month, local.day);
+
     String dayPrefix;
     if (orderDate == today) {
-      dayPrefix = 'Today';
+      dayPrefix = loc.today;
     } else if (orderDate == today.subtract(const Duration(days: 1))) {
-      dayPrefix = 'Yesterday';
+      dayPrefix = loc.yesterday;
     } else {
-      const months = [
-        'Jan',
-        'Feb',
-        'Mar',
-        'Apr',
-        'May',
-        'Jun',
-        'Jul',
-        'Aug',
-        'Sep',
-        'Oct',
-        'Nov',
-        'Dec',
-      ];
-      dayPrefix = '${months[local.month - 1]} ${local.day}';
+      dayPrefix = '${loc.monthShort(local.month)} ${local.day}';
     }
+
     final hour = local.hour.toString().padLeft(2, '0');
     final min = local.minute.toString().padLeft(2, '0');
     return '$dayPrefix, $hour:$min';
@@ -985,7 +1149,8 @@ class _HomeScreenState extends State<HomeScreen>
   @override
   Widget build(BuildContext context) {
     return MainLayout(
-      currentNavIndex: 0,
+      currentRouteName: '/home',
+      roleName: _roleName,
       backgroundColor: AppColors.background,
       onNavTap: (index, routeName) => _handleNavTap(context, index, routeName),
       body: SafeArea(
@@ -1044,10 +1209,14 @@ class _HomeScreenState extends State<HomeScreen>
   Widget _buildAppBar() {
     final loc = AppLocalizations.of(context);
     final hour = DateTime.now().hour;
-    final greeting =
-        hour < 12
-            ? loc.goodMorning
-            : (hour < 17 ? loc.goodAfternoon : loc.goodEvening);
+    final greeting = hour < 12
+        ? loc.goodMorning
+        : (hour < 17 ? loc.goodAfternoon : loc.goodEvening);
+
+    // LOCALIZED fallback instead of the hardcoded 'Driver'.
+    final displayName =
+        _userFirstName.trim().isEmpty ? loc.driverDefault : _userFirstName;
+
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
@@ -1078,7 +1247,7 @@ class _HomeScreenState extends State<HomeScreen>
                   ),
                 ),
                 Text(
-                  _userFirstName,
+                  displayName,
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 16,
                     color: AppColors.onSurface,
@@ -1100,26 +1269,28 @@ class _HomeScreenState extends State<HomeScreen>
     final isBusy = _availabilityState == _AvailabilityState.busy;
     final isAvailable = _availabilityState == _AvailabilityState.available;
 
-    final Color dotColor =
-        isBusy
-            ? AppColors.navOrange
-            : (isAvailable ? AppColors.fleetGreen : AppColors.navOrange);
-    final String title =
-        isBusy
-            ? loc.youreBusy
-            : (isAvailable ? loc.youreAvailable : loc.youreOffline);
-    final String subtitle =
-        isBusy
-            ? loc.completeDeliveryFirst
+    final Color dotColor = isBusy
+        ? AppColors.navOrange
+        : (isAvailable ? AppColors.fleetGreen : AppColors.navOrange);
+
+    final String title = isBusy
+        ? loc.youreBusy
+        : (isAvailable ? loc.youreAvailable : loc.youreOffline);
+
+    final bool noVehicle = !isBusy && _hasVehicle == false;
+
+    final String subtitle = isBusy
+        ? loc.completeDeliveryFirst
+        : noVehicle
+            ? loc.noVehicleHint
             : (!_gpsEnabled
                 ? loc.gpsDisabledAvailability
                 : (isAvailable ? loc.readyForPickup : loc.noRideRequests));
 
     final bool switchIsOn = isBusy || isAvailable;
-    final Color trackColor =
-        isBusy
-            ? AppColors.navOrange.withOpacity(0.35)
-            : (isAvailable ? AppColors.fleetGreen : AppColors.outlineVariant);
+    final Color trackColor = isBusy
+        ? AppColors.navOrange.withOpacity(0.35)
+        : (isAvailable ? AppColors.fleetGreen : AppColors.outlineVariant);
 
     return Container(
       padding: const EdgeInsets.symmetric(horizontal: 20, vertical: 18),
@@ -1175,18 +1346,13 @@ class _HomeScreenState extends State<HomeScreen>
                 Text(
                   subtitle,
                   style: AppTypography.bodySm.copyWith(
-                    color:
-                        isBusy
-                            ? AppColors.navOrange
-                            : (!_gpsEnabled
-                                ? AppColors.navOrange
-                                : AppColors.onSurfaceVariant),
+                    color: (isBusy || noVehicle || !_gpsEnabled)
+                        ? AppColors.navOrange
+                        : AppColors.onSurfaceVariant,
                     fontSize: 13,
                   ),
                 ),
-                // ═══════════════════════════════════════════════
-                // NEW: link row, only when busy + we have data
-                // ═══════════════════════════════════════════════
+                // Link row, only when busy + we have data
                 if (isBusy && _activeOrderData != null) ...[
                   const SizedBox(height: 8),
                   GestureDetector(
@@ -1246,22 +1412,20 @@ class _HomeScreenState extends State<HomeScreen>
                         ),
                       ],
                     ),
-                    child:
-                        _isToggling
-                            ? Center(
-                              child: SizedBox(
-                                width: 14,
-                                height: 14,
-                                child: CircularProgressIndicator(
-                                  strokeWidth: 2,
-                                  color:
-                                      isAvailable
-                                          ? AppColors.fleetGreen
-                                          : AppColors.navOrange,
-                                ),
+                    child: _isToggling
+                        ? Center(
+                            child: SizedBox(
+                              width: 14,
+                              height: 14,
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: isAvailable
+                                    ? AppColors.fleetGreen
+                                    : AppColors.navOrange,
                               ),
-                            )
-                            : null,
+                            ),
+                          )
+                        : null,
                   ),
                 ),
               ),
@@ -1327,35 +1491,35 @@ class _HomeScreenState extends State<HomeScreen>
             const SizedBox(height: 8),
             isLoading
                 ? SizedBox(
-                  height: 20,
-                  width: 48,
-                  child: ClipRRect(
-                    borderRadius: BorderRadius.circular(4),
-                    child: Container(color: AppColors.surfaceContainer),
-                  ),
-                )
-                : Row(
-                  children: [
-                    Expanded(
-                      child: Text(
-                        value,
-                        style: AppTypography.headlineMd.copyWith(
-                          fontSize: 18,
-                          color: AppColors.onSurface,
-                        ),
-                        overflow: TextOverflow.ellipsis,
-                      ),
+                    height: 20,
+                    width: 48,
+                    child: ClipRRect(
+                      borderRadius: BorderRadius.circular(4),
+                      child: Container(color: AppColors.surfaceContainer),
                     ),
-                    if (hasStar) ...[
-                      const SizedBox(width: 4),
-                      const Icon(
-                        Icons.star,
-                        size: 16,
-                        color: Color(0xFFFFB800),
+                  )
+                : Row(
+                    children: [
+                      Expanded(
+                        child: Text(
+                          value,
+                          style: AppTypography.headlineMd.copyWith(
+                            fontSize: 18,
+                            color: AppColors.onSurface,
+                          ),
+                          overflow: TextOverflow.ellipsis,
+                        ),
                       ),
+                      if (hasStar) ...[
+                        const SizedBox(width: 4),
+                        const Icon(
+                          Icons.star,
+                          size: 16,
+                          color: Color(0xFFFFB800),
+                        ),
+                      ],
                     ],
-                  ],
-                ),
+                  ),
           ],
         ),
       ),
@@ -1404,6 +1568,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildEmptyOrders() {
+    final loc = AppLocalizations.of(context);
     return Container(
       padding: const EdgeInsets.symmetric(vertical: 32, horizontal: 16),
       decoration: BoxDecoration(
@@ -1430,7 +1595,7 @@ class _HomeScreenState extends State<HomeScreen>
             ),
             const SizedBox(height: 12),
             Text(
-              'No recent deliveries',
+              loc.noRecentDeliveries,
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.onSurfaceVariant,
               ),
@@ -1442,6 +1607,7 @@ class _HomeScreenState extends State<HomeScreen>
   }
 
   Widget _buildActivityCard(_RecentOrderDisplay order) {
+    final loc = AppLocalizations.of(context);
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(16),
@@ -1455,14 +1621,14 @@ class _HomeScreenState extends State<HomeScreen>
           _locationRow(
             icon: LucideIcons.package,
             iconColor: AppColors.navOrange,
-            label: 'Pickup',
+            label: loc.pickup,
             address: order.pickupAddress,
           ),
           const SizedBox(height: 10),
           _locationRow(
             icon: LucideIcons.map_pin,
             iconColor: AppColors.error,
-            label: 'Drop-off',
+            label: loc.delivery,
             address: order.dropoffAddress,
           ),
           const SizedBox(height: 12),
@@ -1719,7 +1885,8 @@ class _HomeScreenState extends State<HomeScreen>
               ),
               children: [
                 TileLayer(
-                  urlTemplate: 'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
+                  urlTemplate:
+                      'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
                   userAgentPackageName: 'com.transitoo.driver',
                 ),
                 if (_currentPosition != null)
@@ -1843,5 +2010,196 @@ class _HomeScreenState extends State<HomeScreen>
       _mapController.move(latLng, 16.0);
       setState(() => _currentPosition = latLng);
     }
+  }
+}
+
+// ═══════════════════════════════════════════════════════════
+// NO VEHICLE ASSIGNED — blocking modal with automatic ping.
+// Pings TDS immediately, then every 15 s. When a vehicle is
+// assigned it pops with `true` → the toggle flow resumes.
+// (Already fully localized — unchanged.)
+// ═══════════════════════════════════════════════════════════
+class _NoVehicleAssignedDialog extends StatefulWidget {
+  final String driverId;
+  const _NoVehicleAssignedDialog({required this.driverId});
+
+  @override
+  State<_NoVehicleAssignedDialog> createState() =>
+      _NoVehicleAssignedDialogState();
+}
+
+class _NoVehicleAssignedDialogState extends State<_NoVehicleAssignedDialog> {
+  static const Duration _pingInterval = Duration(seconds: 15);
+  Timer? _timer;
+  bool _checking = false;
+  DateTime? _lastChecked;
+
+  @override
+  void initState() {
+    super.initState();
+    // Immediate first check (the gate may have used a stale cache),
+    // then periodic pings while the dialog is open.
+    WidgetsBinding.instance.addPostFrameCallback((_) => _ping());
+    _timer = Timer.periodic(_pingInterval, (_) => _ping());
+  }
+
+  @override
+  void dispose() {
+    _timer?.cancel();
+    super.dispose();
+  }
+
+  Future<void> _ping() async {
+    if (_checking || !mounted) return;
+    setState(() => _checking = true);
+    final result = await VehicleService.checkAssignment(
+      widget.driverId,
+      forceRefresh: true,
+    );
+    if (!mounted) return;
+    setState(() {
+      _checking = false;
+      _lastChecked = DateTime.now();
+    });
+    if (result != null && result.hasVehicle) {
+      _timer?.cancel();
+      Navigator.of(context).pop(true); // assigned → resume going online
+    }
+  }
+
+  String _fmt(DateTime t) =>
+      '${t.hour.toString().padLeft(2, '0')}:'
+      '${t.minute.toString().padLeft(2, '0')}:'
+      '${t.second.toString().padLeft(2, '0')}';
+
+  @override
+  Widget build(BuildContext context) {
+    final loc = AppLocalizations.of(context);
+    return Dialog(
+      backgroundColor: Colors.transparent,
+      elevation: 0,
+      insetPadding: const EdgeInsets.symmetric(horizontal: 28, vertical: 24),
+      child: Container(
+        padding: const EdgeInsets.all(24),
+        decoration: BoxDecoration(
+          color: AppColors.surfaceContainerLowest,
+          borderRadius: BorderRadius.circular(24),
+        ),
+        child: Column(
+          mainAxisSize: MainAxisSize.min,
+          children: [
+            Container(
+              width: 72,
+              height: 72,
+              decoration: BoxDecoration(
+                color: AppColors.navOrange.withOpacity(0.12),
+                shape: BoxShape.circle,
+              ),
+              child: const Icon(
+                LucideIcons.truck,
+                size: 34,
+                color: AppColors.navOrange,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Text(
+              loc.noVehicleTitle,
+              textAlign: TextAlign.center,
+              style: AppTypography.headlineMd.copyWith(
+                fontSize: 20,
+                fontWeight: FontWeight.w800,
+              ),
+            ),
+            const SizedBox(height: 8),
+            Text(
+              loc.noVehicleMessage,
+              textAlign: TextAlign.center,
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+                height: 1.5,
+              ),
+            ),
+            const SizedBox(height: 16),
+            Container(
+              width: double.infinity,
+              padding: const EdgeInsets.symmetric(horizontal: 14, vertical: 12),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerLow,
+                borderRadius: BorderRadius.circular(12),
+              ),
+              child: Row(
+                children: [
+                  _checking
+                      ? const SizedBox(
+                          width: 16,
+                          height: 16,
+                          child: CircularProgressIndicator(
+                            strokeWidth: 2,
+                            color: AppColors.navOrange,
+                          ),
+                        )
+                      : const Icon(
+                          LucideIcons.clock,
+                          size: 16,
+                          color: AppColors.navOrange,
+                        ),
+                  const SizedBox(width: 10),
+                  Expanded(
+                    child: Text(
+                      _checking
+                          ? loc.noVehicleChecking
+                          : _lastChecked == null
+                              ? loc.noVehicleAutoCheck(_pingInterval.inSeconds)
+                              : '${loc.noVehicleLastChecked(_fmt(_lastChecked!))}\n'
+                                  '${loc.noVehicleAutoCheck(_pingInterval.inSeconds)}',
+                      style: AppTypography.labelMd.copyWith(
+                        color: AppColors.onSurfaceVariant,
+                        height: 1.4,
+                      ),
+                    ),
+                  ),
+                ],
+              ),
+            ),
+            const SizedBox(height: 20),
+            SizedBox(
+              width: double.infinity,
+              height: 48,
+              child: ElevatedButton.icon(
+                onPressed: _checking ? null : _ping,
+                icon: const Icon(
+                  LucideIcons.refresh_cw,
+                  size: 16,
+                  color: Colors.white,
+                ),
+                label: Text(
+                  loc.checkNow,
+                  style: AppTypography.labelLg.copyWith(
+                    color: Colors.white,
+                    fontWeight: FontWeight.w700,
+                  ),
+                ),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.deepNavy,
+                  disabledBackgroundColor: AppColors.outlineVariant,
+                  elevation: 0,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(12),
+                  ),
+                ),
+              ),
+            ),
+            const SizedBox(height: 8),
+            TextButton(
+              onPressed: () => Navigator.of(context).pop(false),
+              child: Text(
+                loc.close,
+                style: AppTypography.labelLg.copyWith(color: AppColors.outline),
+              ),
+            ),
+          ],
+        ),
+      ),
+    );
   }
 }

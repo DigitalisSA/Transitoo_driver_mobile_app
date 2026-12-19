@@ -5,12 +5,15 @@
 // MultiRequestAlertModal so the driver can CHOOSE between multiple
 // simultaneous requests instead of having dialogs stack on top of each other.
 //
-// The accept/decline API calls and the caller's onAccept/onDecline hooks
-// are unchanged — only the presentation layer was swapped.
+// NEW: every incoming request also triggers OrderAlertSoundService —
+// a looping, escalating chime + vibration (like an incoming call) that
+// stops automatically when the request queue empties (accept / decline /
+// client cancel) or after 60 seconds.
 import 'dart:async';
 import 'package:flutter/material.dart';
 import 'package:socket_io_client/socket_io_client.dart' as IO;
 import '../models/driver_request.dart';
+import '../services/order_alert_sound_service.dart'; // ← NEW
 import '../services/request_manager.dart';
 import '../services/request_queue_manager.dart';
 import '../widgets/multi_request_alert_modal.dart';
@@ -42,7 +45,7 @@ class NotificationService {
     required Map<String, dynamic> deviceInfo,
     required Future<void> Function(DriverRequest) onAccept,
     required Future<void> Function(DriverRequest) onDecline,
-  }) {
+  }) async {
     print('[NotificationService] initialize() called');
 
     // Register the caller's accept/decline hooks with the queue manager
@@ -53,6 +56,10 @@ class NotificationService {
       onAccept: onAccept,
       onDecline: onDecline,
     );
+
+    // ← NEW: pre-generate the chime + wire the queue-empty auto-stop.
+    // Never throws; falls back to vibration + system sound on failure.
+    await OrderAlertSoundService.instance.initialize();
 
     _socket = IO.io(socketUrl, <String, dynamic>{
       'transports': ['websocket'],
@@ -72,19 +79,29 @@ class NotificationService {
         'device_type': deviceInfo['device_type'],
       });
     });
-    _socket!.on('driver:connected', (data) =>
-        print('[NotificationService] ✅ driver:connected: $data'));
-    _socket!.on('driver:connect:error', (data) =>
-        print('[NotificationService] ❌ driver:connect:error: $data'));
+
+    _socket!.on(
+      'driver:connected',
+      (data) => print('[NotificationService] ✅ driver:connected: $data'),
+    );
+    _socket!.on(
+      'driver:connect:error',
+      (data) => print('[NotificationService] ❌ driver:connect:error: $data'),
+    );
     _socket!.onDisconnect((_) => print('[NotificationService] ⚠ Disconnected'));
-    _socket!.onConnectError((err) =>
-        print('[NotificationService] ❌ connect error: $err'));
-    _socket!.onError((err) =>
-        print('[NotificationService] ❌ socket error: $err'));
-    _socket!.onReconnect((attempt) =>
-        print('[NotificationService] 🔄 reconnect attempt: $attempt'));
-    _socket!.onReconnectError((err) =>
-        print('[NotificationService] ❌ reconnect error: $err'));
+    _socket!.onConnectError(
+      (err) => print('[NotificationService] ❌ connect error: $err'),
+    );
+    _socket!.onError(
+      (err) => print('[NotificationService] ❌ socket error: $err'),
+    );
+    _socket!.onReconnect(
+      (attempt) =>
+          print('[NotificationService] 🔄 reconnect attempt: $attempt'),
+    );
+    _socket!.onReconnectError(
+      (err) => print('[NotificationService] ❌ reconnect error: $err'),
+    );
 
     // ── New request available ──
     _socket!.on('driver:request_available', (data) {
@@ -127,12 +144,19 @@ class NotificationService {
         return;
       }
       _shownRequestIds.add(request.requestId);
+
       _requestStreamController.add(request);
 
       // Add to the live queue — the modal listens to this notifier
       // and rebuilds automatically. If the modal isn't open yet,
       // the show() call below opens it.
       RequestQueueManager.instance.addRequest(request);
+
+      // ← NEW: ring like an incoming call — looping chime + vibration,
+      // escalating volume. Idempotent: a 2nd simultaneous request does
+      // not restart the ring. Stops automatically when the queue empties.
+      OrderAlertSoundService.instance.startAlert();
+
       MultiRequestAlertModal.show();
     } catch (e, stack) {
       print('[NotificationService] ❌ Error handling request: $e');
@@ -148,15 +172,20 @@ class NotificationService {
   void _handleRequestCancelled(dynamic data) {
     String? requestId;
     if (data is Map<String, dynamic>) {
-      requestId = data['requestId']?.toString() ??
+      requestId =
+          data['requestId']?.toString() ??
           data['metadata']?['requestId']?.toString() ??
           data['orderId']?.toString() ??
           data['metadata']?['orderId']?.toString();
     }
+
     if (requestId == null || requestId.isEmpty) {
-      print('[NotificationService] request_cancelled without requestId — ignored');
+      print(
+        '[NotificationService] request_cancelled without requestId — ignored',
+      );
       return;
     }
+
     print('[NotificationService] Request $requestId cancelled by client');
 
     // Block any late `request_available` from reopening this request.
@@ -170,6 +199,18 @@ class NotificationService {
     if (RequestManager.instance.request?.requestId == requestId) {
       print('[NotificationService] Dismissing minimized request chip');
       RequestManager.instance.dismiss();
+    }
+
+    // ← NEW: if the cancelled request was the ONLY one waiting, stop
+    // the ring immediately. (The modal removes the card 1.8 s later for
+    // the banner animation — the driver must not keep hearing a ring
+    // for an order that no longer exists, especially when the modal
+    // is minimized/closed and nobody removes the card right away.)
+    final stillWaiting = RequestQueueManager.instance.requests.where(
+      (r) => r.requestId != requestId,
+    );
+    if (stillWaiting.isEmpty) {
+      OrderAlertSoundService.instance.stopAlert();
     }
   }
 
@@ -185,8 +226,17 @@ class NotificationService {
     print('[NotificationService] Cleared shown request cache');
   }
 
+  /// Allow a previously shown request to be offered again — used when the
+  /// points gate closed it and the driver chose "Top Up Wallet": if the
+  /// dispatch re-broadcasts the same order after the top-up, it may ring again.
+  void allowRequestAgain(String requestId) {
+    _shownRequestIds.remove(requestId);
+    print('[NotificationService] Request $requestId may be offered again');
+  }
+
   void dispose() {
     print('[NotificationService] dispose() called');
+    OrderAlertSoundService.instance.dispose(); // ← NEW: stop + release audio
     _socket?.disconnect();
     _socket?.dispose();
     _requestStreamController.close();

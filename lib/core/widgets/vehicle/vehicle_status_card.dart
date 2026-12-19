@@ -1,18 +1,27 @@
 // lib/core/widgets/vehicle/vehicle_status_card.dart
-// Status card: status badge, creation date, last update.
-
+// Status card: status badge, creation date, last update. FULLY LOCALIZED.
 import 'package:flutter/material.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 
 class VehicleStatusCard extends StatelessWidget {
   final VehicleModel vehicle;
-
   const VehicleStatusCard({super.key, required this.vehicle});
+
+  /// Localized display of the raw backend status.
+  String _statusLabel(AppLocalizations l10n) {
+    final s = (vehicle.statut ?? '').trim().toUpperCase();
+    if (s.isEmpty) return l10n.notAvailable;
+    if (s == 'ACTIVE') return l10n.active.toUpperCase();
+    if (s == 'INACTIVE') return l10n.inactive.toUpperCase();
+    return s;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Container(
       padding: const EdgeInsets.all(16),
       decoration: BoxDecoration(
@@ -25,23 +34,23 @@ class VehicleStatusCard extends StatelessWidget {
       child: Column(
         children: [
           _buildStatusRow(
-            'Status',
-            vehicle.statut ?? 'N/A',
+            l10n.statusLabel,
+            _statusLabel(l10n),
             vehicle.isActive ? AppColors.fleetGreen : AppColors.navOrange,
           ),
           const SizedBox(height: 14),
           _buildInfoRow(
-            'Created',
+            l10n.createdLabel,
             vehicle.createdAt != null
                 ? _formatDate(vehicle.createdAt!)
-                : 'N/A',
+                : l10n.notAvailable,
           ),
           const SizedBox(height: 14),
           _buildInfoRow(
-            'Last Updated',
+            l10n.lastUpdatedLabel,
             vehicle.updatedAt != null
                 ? _formatDate(vehicle.updatedAt!)
-                : 'N/A',
+                : l10n.notAvailable,
           ),
         ],
       ),
@@ -66,7 +75,7 @@ class VehicleStatusCard extends StatelessWidget {
             borderRadius: BorderRadius.circular(20),
           ),
           child: Text(
-            value.toUpperCase(),
+            value,
             style: AppTypography.labelMd.copyWith(
               color: color,
               fontWeight: FontWeight.w700,
@@ -100,6 +109,8 @@ class VehicleStatusCard extends StatelessWidget {
   }
 
   String _formatDate(DateTime date) {
-    return '${date.day.toString().padLeft(2, '0')}/${date.month.toString().padLeft(2, '0')}/${date.year}';
+    return '${date.day.toString().padLeft(2, '0')}/'
+        '${date.month.toString().padLeft(2, '0')}/'
+        '${date.year}';
   }
 }

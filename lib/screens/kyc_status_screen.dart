@@ -1,11 +1,12 @@
 // lib/screens/kyc_status_screen.dart
 // Shows submitted KYC documents for the logged-in driver.
 // Fetches from /api/kyc/pending, filters by owner_id, and allows preview.
-
+// FULLY LOCALIZED: titles, statuses, fallbacks, errors, preview sheet.
 import 'package:flutter/material.dart';
 import 'package:http/http.dart' as http;
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/constants/api_constants.dart';
+import '../core/l10n/app_localizations.dart';
 import '../core/services/kyc_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
@@ -37,22 +38,29 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
   }
 
   Future<void> _fetchKycProfile() async {
+    final l10n = AppLocalizations.of(context);
     print('[KYC_STATUS] Fetching pending KYC profiles for driver: ${widget.driverId}');
 
-    final result = await KycService.getPendingKycProfiles(token: widget.token);
+    if (mounted) {
+      setState(() {
+        _isLoading = true;
+        _errorMessage = null;
+      });
+    }
 
+    final result = await KycService.getPendingKycProfiles(token: widget.token);
     if (!mounted) return;
 
     if (result['success'] == true) {
       final List<dynamic> profiles = result['data'] ?? [];
-
       final profile = profiles.cast<Map<String, dynamic>>().firstWhere(
-        (p) => p['owner_type'] == 'DRIVER' && p['owner_id'] == widget.driverId,
-        orElse: () => {},
-      );
+            (p) => p['owner_type'] == 'DRIVER' && p['owner_id'] == widget.driverId,
+            orElse: () => {},
+          );
 
       if (profile.isNotEmpty) {
-        print('[KYC_STATUS] Found profile with ${(profile['documents'] as List?)?.length ?? 0} documents');
+        print('[KYC_STATUS] Found profile with '
+            '${(profile['documents'] as List?)?.length ?? 0} documents');
         setState(() {
           _kycStatus = profile['kyc_status'] ?? 'PENDING';
           _documents = List<Map<String, dynamic>>.from(profile['documents'] ?? []);
@@ -61,14 +69,17 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
       } else {
         print('[KYC_STATUS] No matching profile found');
         setState(() {
-          _errorMessage = 'No KYC profile found for this driver';
+          _errorMessage = l10n.noKycProfileFound;
           _isLoading = false;
         });
       }
     } else {
       print('[KYC_STATUS] Failed to fetch: ${result['message']}');
+      final msg = result['message']?.toString();
       setState(() {
-        _errorMessage = result['message'] ?? 'Failed to load KYC data';
+        _errorMessage = (msg != null && msg.isNotEmpty)
+            ? l10n.backendMessage(msg)
+            : l10n.failedToLoadKyc;
         _isLoading = false;
       });
     }
@@ -76,7 +87,6 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
 
   void _previewDocument(String documentId, String documentName) {
     final url = '${ApiConstants.profilerUrl}/api/documents/$documentId/preview';
-
     showDialog(
       context: context,
       builder: (ctx) => Dialog(
@@ -112,10 +122,13 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                     headers: {'Authorization': 'Bearer ${widget.token}'},
                   ).timeout(const Duration(seconds: 30)),
                   builder: (context, snapshot) {
+                    final l10n = AppLocalizations.of(context);
                     if (snapshot.connectionState == ConnectionState.waiting) {
                       return const SizedBox(
                         height: 200,
-                        child: Center(child: CircularProgressIndicator(color: AppColors.deepNavy)),
+                        child: Center(
+                          child: CircularProgressIndicator(color: AppColors.deepNavy),
+                        ),
                       );
                     }
                     if (snapshot.hasError ||
@@ -131,7 +144,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                                   size: 48, color: AppColors.outline),
                               const SizedBox(height: 12),
                               Text(
-                                'Unable to load preview',
+                                l10n.unableToLoadPreview,
                                 style: AppTypography.bodySm
                                     .copyWith(color: AppColors.onSurfaceVariant),
                               ),
@@ -157,8 +170,31 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
     );
   }
 
+  Color get _statusColor {
+    switch (_kycStatus.toUpperCase()) {
+      case 'APPROVED':
+        return AppColors.fleetGreen;
+      case 'REJECTED':
+        return AppColors.error;
+      default:
+        return AppColors.navOrange;
+    }
+  }
+
+  IconData get _statusIcon {
+    switch (_kycStatus.toUpperCase()) {
+      case 'APPROVED':
+        return LucideIcons.check;
+      case 'REJECTED':
+        return LucideIcons.circle;
+      default:
+        return LucideIcons.clock;
+    }
+  }
+
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Scaffold(
       backgroundColor: AppColors.background,
       appBar: AppBar(
@@ -169,7 +205,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'My KYC Documents',
+          l10n.myKycDocuments,
           style: AppTypography.labelLg.copyWith(
             fontSize: 18,
             color: AppColors.onSurface,
@@ -183,13 +219,13 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                 child: CircularProgressIndicator(color: AppColors.deepNavy),
               )
             : _errorMessage != null
-                ? _buildErrorState()
-                : _buildDocumentsList(),
+                ? _buildErrorState(l10n)
+                : _buildDocumentsList(l10n),
       ),
     );
   }
 
-  Widget _buildErrorState() {
+  Widget _buildErrorState(AppLocalizations l10n) {
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(24),
@@ -215,7 +251,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                 padding: const EdgeInsets.symmetric(horizontal: 32, vertical: 14),
               ),
               child: Text(
-                'Retry',
+                l10n.retry,
                 style: AppTypography.labelLg.copyWith(color: Colors.white),
               ),
             ),
@@ -225,7 +261,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
     );
   }
 
-  Widget _buildDocumentsList() {
+  Widget _buildDocumentsList(AppLocalizations l10n) {
     if (_documents.isEmpty) {
       return Center(
         child: Column(
@@ -234,13 +270,15 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
             const Icon(LucideIcons.file, size: 48, color: AppColors.outline),
             const SizedBox(height: 16),
             Text(
-              'No documents found',
+              l10n.noDocumentsFound,
               style: AppTypography.bodyMd.copyWith(color: AppColors.onSurfaceVariant),
             ),
           ],
         ),
       );
     }
+
+    final color = _statusColor;
 
     return CustomScrollView(
       slivers: [
@@ -254,15 +292,9 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                 Container(
                   padding: const EdgeInsets.all(16),
                   decoration: BoxDecoration(
-                    color: _kycStatus == 'APPROVED'
-                        ? AppColors.fleetGreen.withOpacity(0.1)
-                        : AppColors.navOrange.withOpacity(0.1),
+                    color: color.withOpacity(0.1),
                     borderRadius: BorderRadius.circular(16),
-                    border: Border.all(
-                      color: _kycStatus == 'APPROVED'
-                          ? AppColors.fleetGreen.withOpacity(0.3)
-                          : AppColors.navOrange.withOpacity(0.3),
-                    ),
+                    border: Border.all(color: color.withOpacity(0.3)),
                   ),
                   child: Row(
                     children: [
@@ -270,20 +302,10 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                         width: 48,
                         height: 48,
                         decoration: BoxDecoration(
-                          color: _kycStatus == 'APPROVED'
-                              ? AppColors.fleetGreen.withOpacity(0.15)
-                              : AppColors.navOrange.withOpacity(0.15),
+                          color: color.withOpacity(0.15),
                           shape: BoxShape.circle,
                         ),
-                        child: Icon(
-                          _kycStatus == 'APPROVED'
-                              ? LucideIcons.check
-                              : LucideIcons.clock,
-                          color: _kycStatus == 'APPROVED'
-                              ? AppColors.fleetGreen
-                              : AppColors.navOrange,
-                          size: 24,
-                        ),
+                        child: Icon(_statusIcon, color: color, size: 24),
                       ),
                       const SizedBox(width: 16),
                       Expanded(
@@ -291,7 +313,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                           crossAxisAlignment: CrossAxisAlignment.start,
                           children: [
                             Text(
-                              'KYC Status',
+                              l10n.kycStatusLabel,
                               style: AppTypography.labelLg.copyWith(
                                 fontSize: 14,
                                 color: AppColors.onSurfaceVariant,
@@ -299,12 +321,10 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                             ),
                             const SizedBox(height: 4),
                             Text(
-                              _kycStatus,
+                              l10n.kycStatusDisplay(_kycStatus),
                               style: AppTypography.headlineMd.copyWith(
                                 fontSize: 18,
-                                color: _kycStatus == 'APPROVED'
-                                    ? AppColors.fleetGreen
-                                    : AppColors.navOrange,
+                                color: color,
                               ),
                             ),
                           ],
@@ -315,14 +335,14 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                 ),
                 const SizedBox(height: 24),
                 Text(
-                  'Submitted Documents (${_documents.length})',
+                  l10n.submittedDocuments(_documents.length),
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 16,
                     color: AppColors.onSurface,
                   ),
                 ),
                 const SizedBox(height: 12),
-                ..._documents.map((doc) => _buildDocumentCard(doc)),
+                ..._documents.map((doc) => _buildDocumentCard(doc, l10n)),
                 const SizedBox(height: 24),
               ],
             ),
@@ -332,17 +352,20 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
     );
   }
 
-  Widget _buildDocumentCard(Map<String, dynamic> doc) {
-    final docName = doc['document_name'] ?? 'Document';
-    final docId = doc['id'] ?? '';
-    final verificationStatus = doc['verification_status'] ?? 'PENDING_REVIEW';
+  Widget _buildDocumentCard(Map<String, dynamic> doc, AppLocalizations l10n) {
+    final rawName = doc['document_name']?.toString() ?? '';
+    final docName = rawName.isEmpty ? l10n.documentFallback : rawName;
+    final docId = doc['id']?.toString() ?? '';
+    final verificationStatus =
+        doc['verification_status']?.toString() ?? 'PENDING_REVIEW';
     final versions = doc['versions'] as List<dynamic>?;
     final latestVersion = versions?.isNotEmpty == true ? versions!.first : null;
-    final fileName = latestVersion?['file_name'] ?? 'Unknown file';
+    final rawFileName = latestVersion?['file_name']?.toString() ?? '';
+    final fileName = rawFileName.isEmpty ? l10n.unknownFile : rawFileName;
 
     Color statusColor;
     IconData statusIcon;
-    switch (verificationStatus) {
+    switch (verificationStatus.toUpperCase()) {
       case 'APPROVED':
         statusColor = AppColors.fleetGreen;
         statusIcon = LucideIcons.check;
@@ -420,7 +443,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                     Icon(statusIcon, size: 12, color: statusColor),
                     const SizedBox(width: 4),
                     Text(
-                      verificationStatus,
+                      l10n.kycStatusDisplay(verificationStatus),
                       style: AppTypography.labelMd.copyWith(
                         fontSize: 11,
                         color: statusColor,
@@ -440,7 +463,7 @@ class _KycStatusScreenState extends State<KycStatusScreen> {
                   : null,
               icon: const Icon(LucideIcons.eye, size: 16),
               label: Text(
-                'Preview Document',
+                l10n.previewDocument,
                 style: AppTypography.labelLg.copyWith(fontSize: 14),
               ),
               style: OutlinedButton.styleFrom(

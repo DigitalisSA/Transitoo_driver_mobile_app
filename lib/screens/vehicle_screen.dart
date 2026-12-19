@@ -1,12 +1,15 @@
 // lib/screens/vehicle_screen.dart
 // Driver vehicle screen: read-only view of the assigned vehicle.
-// OPTIMIZED: Cache-first loading. Shows local data instantly, refreshes
-//            in background only when cache is stale (>3 min) or on pull-to-refresh.
-// Flow: 1) Load cache → 2) Conditionally fetch network → 3) Update UI.
-
+// OPTIMIZED: Cache-first loading (vehicle AND assignment).
+//   1) Fresh vehicle cache → instant paint, ZERO network.
+//   2) Stale/missing → cached assignment check (negative result cached
+//      too, so unassigned drivers don't hit TDS on every visit).
+//   3) Pull-to-refresh always forces both checks.
+// FULLY LOCALIZED: header, sections, offline banner, error fallbacks.
 import 'package:driver_app/core/widgets/bottom_nav_bar.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../core/l10n/app_localizations.dart';
 import '../core/models/vehicle_model.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/user_service.dart';
@@ -24,6 +27,7 @@ import '../core/widgets/vehicle/vehicle_photo_gallery.dart';
 import '../core/widgets/vehicle/vehicle_specifications_grid.dart';
 import 'home_screen.dart';
 import 'profile_screen.dart';
+import 'wallet_screen.dart';
 
 class VehicleScreen extends StatefulWidget {
   const VehicleScreen({super.key});
@@ -36,25 +40,21 @@ class _VehicleScreenState extends State<VehicleScreen>
     with SingleTickerProviderStateMixin {
   VehicleModel? _vehicle;
   bool _isLoading = true;
+  String? _roleName;
   bool _hasError = false;
   String _errorMessage = '';
   bool _isRefreshing = false;
 
-  // Cache staleness threshold
   static const Duration _cacheMaxAge = Duration(minutes: 3);
 
   late AnimationController _animationController;
   late Animation<double> _fadeAnimation;
 
-  // ─────────────────────────────────────────────────────
-  // Lifecycle
-  // ─────────────────────────────────────────────────────
-
   @override
   void initState() {
     super.initState();
+    _loadRole();
     print('[VehicleScreen] Initializing');
-
     _animationController = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 500),
@@ -63,26 +63,23 @@ class _VehicleScreenState extends State<VehicleScreen>
       parent: _animationController,
       curve: Curves.easeOut,
     );
+    _loadVehicle();
+  }
 
-    _loadVehicle(); // cache-first entry point
+  Future<void> _loadRole() async {
+    _roleName = await UserService.getRoleName();
+    if (mounted) setState(() {});
   }
 
   @override
   void dispose() {
     _animationController.dispose();
-    print('[VehicleScreen] Disposed');
     super.dispose();
   }
 
   // ─────────────────────────────────────────────────────
-  // Data loading: Cache-first, stale-while-revalidate
+  // Data loading: Cache-first (vehicle + assignment)
   // ─────────────────────────────────────────────────────
-
-   // ─────────────────────────────────────────────────────
-  // Data loading: Cache-first, scoped to current driver
-  // ─────────────────────────────────────────────────────
-
-  /// Entry point: cache only if it belongs to THIS driver, then network.
   Future<void> _loadVehicle() async {
     setState(() {
       _isLoading = true;
@@ -91,11 +88,9 @@ class _VehicleScreenState extends State<VehicleScreen>
 
     final user = await UserService.getUser();
     final driverId = user?['id']?.toString();
-
     print('[VehicleScreen] _loadVehicle driverId=$driverId');
 
     if (driverId == null || driverId.isEmpty) {
-      print('[VehicleScreen] No driver_id — empty state');
       if (mounted) {
         setState(() {
           _isLoading = false;
@@ -105,7 +100,7 @@ class _VehicleScreenState extends State<VehicleScreen>
       return;
     }
 
-    // 1. Load from cache ONLY for this driver
+    // 1. Vehicle cache (driver-scoped)
     final cached = await VehicleService.getCachedVehicle(driverId: driverId);
     final cacheAge = await VehicleService.getCacheAge();
 
@@ -117,48 +112,50 @@ class _VehicleScreenState extends State<VehicleScreen>
       _animationController.forward();
       print(
         '[VehicleScreen] Showing cache: id=${cached.id} '
-        'name=${cached.displayName} age=${cacheAge?.inMinutes ?? 0}min',
+        'age=${cacheAge?.inMinutes ?? 0}min',
       );
     }
 
-    // 2. Network if missing or stale
-    final bool cacheMissing = cached == null;
-    final bool cacheStale = cacheAge == null || cacheAge > _cacheMaxAge;
-
-    if (cacheMissing || cacheStale) {
-      print('[VehicleScreen] Cache stale/missing — fetching network');
-      await _fetchFromNetwork(driverId);
-    } else {
-      print('[VehicleScreen] Cache fresh for this driver — skip network');
+    // 2. Fresh vehicle cache → ZERO network this visit.
+    final cacheFresh =
+        cached != null && cacheAge != null && cacheAge <= _cacheMaxAge;
+    if (cacheFresh) {
+      print('[VehicleScreen] Cache fresh — skipping network entirely');
+      return;
     }
+
+    // 3. Stale/missing → assignment check (itself cache-first).
+    await _fetchFromNetwork(driverId);
   }
 
-  /// Always hits the backend. Validates assignment → vehicle for [driverId].
-  Future<void> _fetchFromNetwork(String driverId) async {
+  /// Assignment check (cached unless [forceAssignment]) → vehicle fetch.
+  Future<void> _fetchFromNetwork(
+    String driverId, {
+    bool forceAssignment = false,
+  }) async {
+    final loc = AppLocalizations.of(context);
+
     if (_vehicle == null) {
       setState(() => _isLoading = true);
     }
     _hasError = false;
 
-    print('[VehicleScreen] Fetching assignments for driver: $driverId');
-
-    // ── Step 1: assignments ──
-    final assignmentResult =
-        await VehicleService.getDriverAssignments(driverId);
-
+    // ── Step 1: assignment (cache-first; negative cached too) ──
+    final assignment = await VehicleService.checkAssignment(
+      driverId,
+      forceRefresh: forceAssignment,
+    );
     if (!mounted) return;
 
-    if (assignmentResult['success'] != true) {
-      _handleNetworkFailure(
-        assignmentResult['message']?.toString() ??
-            'Failed to load driver assignments',
-      );
+    if (assignment == null) {
+      // Backend unreachable AND nothing cached → connection error,
+      // NOT "no vehicle".
+      _handleNetworkFailure(loc.couldNotVerifyAssignment);
       return;
     }
 
-    final body = assignmentResult['data'];
-    if (body is! Map<String, dynamic>) {
-      print('[VehicleScreen] Unexpected assignment body type: $body');
+    if (!assignment.hasVehicle) {
+      print('[VehicleScreen] No assignment (cache=${assignment.fromCache})');
       await VehicleService.clearVehicleCache();
       if (mounted) {
         setState(() {
@@ -169,30 +166,11 @@ class _VehicleScreenState extends State<VehicleScreen>
       return;
     }
 
-    // ── FIX: robust vehicule_id extraction (handles list + object shapes) ──
-    final vehiculeId = VehicleService.extractVehiculeId(body);
+    final vehiculeId = assignment.vehiculeId!;
+    print('[VehicleScreen] Assigned vehicule_id=$vehiculeId');
 
-    if (vehiculeId == null) {
-      print('[VehicleScreen] No active assignment for driver=$driverId');
-      print('[VehicleScreen] Raw assignment body: $body');
-      await VehicleService.clearVehicleCache();
-      if (mounted) {
-        setState(() {
-          _isLoading = false;
-          _vehicle = null;
-        });
-      }
-      return;
-    }
-
-    print('[VehicleScreen] Assigned vehicule_id=$vehiculeId for driver=$driverId');
-
-    // ── If cache shows a DIFFERENT vehicle id, drop it immediately ──
+    // Cache shows a DIFFERENT vehicle → drop it until the fetch returns.
     if (_vehicle != null && _vehicle!.id != vehiculeId) {
-      print(
-        '[VehicleScreen] Cache vehicle id=${_vehicle!.id} != assigned '
-        '$vehiculeId — clearing UI until network returns',
-      );
       setState(() => _vehicle = null);
     }
 
@@ -201,7 +179,6 @@ class _VehicleScreenState extends State<VehicleScreen>
       vehiculeId,
       driverId: driverId,
     );
-
     if (!mounted) return;
 
     if (vehicleResult['success'] == true) {
@@ -212,30 +189,29 @@ class _VehicleScreenState extends State<VehicleScreen>
         _hasError = false;
       });
       _animationController.forward();
-      print(
-        '[VehicleScreen] Vehicle from network: id=${vehicle?.id} '
-        'name=${vehicle?.displayName} plate=${vehicle?.immatriculation}',
-      );
     } else {
+      // backendMessage() translates known service/backend messages;
+      // 'Failed to load vehicle' maps to the localized fallback.
       _handleNetworkFailure(
-        vehicleResult['message']?.toString() ?? 'Failed to load vehicle',
+        loc.backendMessage(
+          vehicleResult['message']?.toString() ?? 'Failed to load vehicle',
+        ),
       );
     }
   }
 
-  /// Handles network errors: keep cache only if it is for this driver.
   void _handleNetworkFailure(String message) {
+    final loc = AppLocalizations.of(context);
     if (_vehicle != null) {
-      print('[VehicleScreen] Network error, keeping cached data: $message');
       if (mounted) {
         setState(() => _isLoading = false);
         ScaffoldMessenger.of(context).showSnackBar(
           SnackBar(
-            content: const Row(
+            content: Row(
               children: [
-                Icon(Icons.cloud_off, size: 18, color: Colors.white),
-                SizedBox(width: 8),
-                Expanded(child: Text('Offline mode — showing cached data')),
+                const Icon(Icons.cloud_off, size: 18, color: Colors.white),
+                const SizedBox(width: 8),
+                Expanded(child: Text(loc.offlineCachedData)),
               ],
             ),
             backgroundColor: AppColors.deepNavy.withOpacity(0.9),
@@ -253,11 +229,10 @@ class _VehicleScreenState extends State<VehicleScreen>
         _errorMessage = message;
         _isLoading = false;
       });
-      print('[VehicleScreen] Vehicle error: $_errorMessage');
     }
   }
 
-  // ── Pull-to-refresh: always network ──
+  // ── Pull-to-refresh: force BOTH checks ──
   Future<void> _onRefresh() async {
     if (_isRefreshing) return;
     setState(() => _isRefreshing = true);
@@ -265,23 +240,16 @@ class _VehicleScreenState extends State<VehicleScreen>
     final user = await UserService.getUser();
     final driverId = user?['id']?.toString();
     if (driverId != null && driverId.isNotEmpty) {
-      await _fetchFromNetwork(driverId);
+      await _fetchFromNetwork(driverId, forceAssignment: true);
     }
-
-    if (mounted) {
-      setState(() => _isRefreshing = false);
-    }
+    if (mounted) setState(() => _isRefreshing = false);
   }
 
   // ─────────────────────────────────────────────────────
-  // Navigation
+  // Navigation (unchanged)
   // ─────────────────────────────────────────────────────
-
   void _handleNavTap(BuildContext context, int index, String routeName) {
-    if (index == 1) return; // Already on vehicle
-
-    print('[VehicleScreen] Navigating to: $routeName');
-
+    if (routeName == '/vehicle') return;
     switch (routeName) {
       case '/home':
         Navigator.of(context).pushReplacement(
@@ -289,7 +257,9 @@ class _VehicleScreenState extends State<VehicleScreen>
         );
         break;
       case '/wallet':
-        _showComingSoon(context, 'Wallet');
+        Navigator.of(context).push(
+          MaterialPageRoute(builder: (_) => const WalletScreen()),
+        );
         break;
       case '/profile':
         Navigator.of(context).push(
@@ -299,26 +269,11 @@ class _VehicleScreenState extends State<VehicleScreen>
     }
   }
 
-  void _showComingSoon(BuildContext context, String feature) {
-    ScaffoldMessenger.of(context).showSnackBar(
-      SnackBar(
-        content: Text('$feature screen coming soon!'),
-        backgroundColor: AppColors.deepNavy,
-        behavior: SnackBarBehavior.floating,
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
-        duration: const Duration(seconds: 2),
-      ),
-    );
-  }
-
-  // ─────────────────────────────────────────────────────
-  // Build
-  // ─────────────────────────────────────────────────────
-
   @override
   Widget build(BuildContext context) {
     return MainLayout(
-      currentNavIndex: 1,
+      currentRouteName: '/vehicle',
+      roleName: _roleName,
       backgroundColor: AppColors.background,
       onNavTap: (index, routeName) => _handleNavTap(context, index, routeName),
       body: AnimatedSwitcher(
@@ -329,23 +284,18 @@ class _VehicleScreenState extends State<VehicleScreen>
   }
 
   Widget _buildContent() {
+    final loc = AppLocalizations.of(context);
+
     if (_isLoading) {
       return const SafeArea(child: VehicleLoadingSkeleton());
     }
-
     if (_hasError) {
       return SafeArea(
-        child: VehicleErrorState(
-          message: _errorMessage,
-          onRetry: _loadVehicle,
-        ),
+        child: VehicleErrorState(message: _errorMessage, onRetry: _loadVehicle),
       );
     }
-
     if (_vehicle == null) {
-      return SafeArea(
-        child: VehicleEmptyState(onRefresh: _loadVehicle),
-      );
+      return SafeArea(child: VehicleEmptyState(onRefresh: _onRefresh));
     }
 
     return SafeArea(
@@ -357,7 +307,12 @@ class _VehicleScreenState extends State<VehicleScreen>
           opacity: _fadeAnimation,
           child: SingleChildScrollView(
             physics: const AlwaysScrollableScrollPhysics(),
-            padding: const EdgeInsets.fromLTRB(16, 0, 16, kNavBarTotalOverlayHeight),
+            padding: const EdgeInsets.fromLTRB(
+              16,
+              0,
+              16,
+              kNavBarTotalOverlayHeight,
+            ),
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
@@ -366,22 +321,22 @@ class _VehicleScreenState extends State<VehicleScreen>
                 const SizedBox(height: 20),
                 VehicleHeroCard(vehicle: _vehicle!),
                 const SizedBox(height: 24),
-                _buildSectionTitle('Identity'),
+                _buildSectionTitle(loc.vehicleIdentity),
                 const SizedBox(height: 12),
                 VehicleIdentityCard(vehicle: _vehicle!),
                 const SizedBox(height: 24),
-                _buildSectionTitle('Specifications'),
+                _buildSectionTitle(loc.vehicleSpecifications),
                 const SizedBox(height: 12),
                 VehicleSpecificationsGrid(vehicle: _vehicle!),
                 const SizedBox(height: 24),
                 if (_vehicle!.documents.isNotEmpty) ...[
-                  _buildSectionTitle('Documents'),
+                  _buildSectionTitle(loc.vehicleDocuments),
                   const SizedBox(height: 12),
                   _buildDocumentsList(),
                   const SizedBox(height: 24),
                 ],
                 if (_vehicle!.photos.isNotEmpty) ...[
-                  _buildSectionTitle('Photos'),
+                  _buildSectionTitle(loc.vehiclePhotos),
                   const SizedBox(height: 12),
                   VehiclePhotoGallery(photos: _vehicle!.photos),
                   const SizedBox(height: 24),
@@ -394,23 +349,18 @@ class _VehicleScreenState extends State<VehicleScreen>
     );
   }
 
-  // ═══════════════════════════════════════════════════════════
-  // HEADER
-  // ═══════════════════════════════════════════════════════════
   Widget _buildHeader() {
+    final loc = AppLocalizations.of(context);
     return Row(
       mainAxisAlignment: MainAxisAlignment.spaceBetween,
       children: [
         Column(
           crossAxisAlignment: CrossAxisAlignment.start,
           children: [
-            Text(
-              'My Vehicle',
-              style: AppTypography.headlineLgMobile,
-            ),
+            Text(loc.myVehicle, style: AppTypography.headlineLgMobile),
             const SizedBox(height: 4),
             Text(
-              'Your assigned vehicle details',
+              loc.assignedVehicleDetails,
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.onSurfaceVariant,
               ),
@@ -435,10 +385,7 @@ class _VehicleScreenState extends State<VehicleScreen>
   }
 
   Widget _buildSectionTitle(String title) {
-    return Text(
-      title,
-      style: AppTypography.headlineMd.copyWith(fontSize: 18),
-    );
+    return Text(title, style: AppTypography.headlineMd.copyWith(fontSize: 18));
   }
 
   Widget _buildDocumentsList() {

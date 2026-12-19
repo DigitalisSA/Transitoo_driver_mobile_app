@@ -1,4 +1,9 @@
 // lib/core/models/order_details.dart
+//
+// NEW: pickupAddress / dropoffAddress — parsed defensively in case the
+// TOS order payload ever includes address names. When absent (the
+// current backend sends coordinates only), ActiveDeliveryScreen
+// geocodes the coordinates via RequestAddressResolver.
 class OrderDetails {
   final String id;
   final String? clientId;
@@ -15,6 +20,8 @@ class OrderDetails {
   final String? driverId;
   final String? createdAt;
   final String? updatedAt;
+  final String? pickupAddress; // ← NEW
+  final String? dropoffAddress; // ← NEW
 
   const OrderDetails({
     required this.id,
@@ -32,9 +39,13 @@ class OrderDetails {
     this.driverId,
     this.createdAt,
     this.updatedAt,
+    this.pickupAddress,
+    this.dropoffAddress,
   });
 
   factory OrderDetails.fromJson(Map<String, dynamic> json) {
+    final pickupObj = json['pickup'];
+    final dropoffObj = json['dropoff'];
     return OrderDetails(
       id: json['id']?.toString() ?? '',
       clientId: json['clientId']?.toString(),
@@ -42,12 +53,8 @@ class OrderDetails {
       pickupLng: _toDouble(json['pickupLng']),
       dropoffLat: _toDouble(json['dropoffLat']),
       dropoffLng: _toDouble(json['dropoffLng']),
-      vehicleTypeId: json['vehicleTypeId'] is int
-          ? json['vehicleTypeId']
-          : _toInt(json['vehicleTypeId']),
-      fragility: json['fragility'] is int
-          ? json['fragility']
-          : _toInt(json['fragility']),
+      vehicleTypeId: _toInt(json['vehicleTypeId']),
+      fragility: _toInt(json['fragility']),
       status: json['status']?.toString(),
       price: json['price']?.toString(),
       distanceKm: _toDouble(json['distanceKm']),
@@ -55,7 +62,32 @@ class OrderDetails {
       driverId: json['driverId']?.toString(),
       createdAt: json['createdAt']?.toString(),
       updatedAt: json['updatedAt']?.toString(),
+      pickupAddress: _firstNotEmpty([
+        json['pickupAddress']?.toString(),
+        json['pickup_address']?.toString(),
+        json['pickupAddressName']?.toString(),
+        json['pickup_address_name']?.toString(),
+        if (pickupObj is Map) pickupObj['address']?.toString(),
+        if (pickupObj is Map) pickupObj['name']?.toString(),
+      ]),
+      dropoffAddress: _firstNotEmpty([
+        json['dropoffAddress']?.toString(),
+        json['dropoff_address']?.toString(),
+        json['dropoffAddressName']?.toString(),
+        json['dropoff_address_name']?.toString(),
+        if (dropoffObj is Map) dropoffObj['address']?.toString(),
+        if (dropoffObj is Map) dropoffObj['name']?.toString(),
+      ]),
     );
+  }
+
+  static String? _firstNotEmpty(List<String?> candidates) {
+    for (final c in candidates) {
+      if (c != null && c.isNotEmpty && c != 'null' && c != 'string') {
+        return c;
+      }
+    }
+    return null;
   }
 
   static double? _toDouble(dynamic v) {

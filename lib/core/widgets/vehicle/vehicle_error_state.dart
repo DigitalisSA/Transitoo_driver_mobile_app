@@ -1,8 +1,9 @@
 // lib/core/widgets/vehicle/vehicle_error_state.dart
-// Elegant error state with retry action.
-
+// Elegant error state with retry action. FULLY LOCALIZED.
+// [message] is already localized by VehicleScreen before being passed in.
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 import '../custom_button.dart';
@@ -10,7 +11,6 @@ import '../custom_button.dart';
 class VehicleErrorState extends StatelessWidget {
   final String message;
   final VoidCallback onRetry;
-
   const VehicleErrorState({
     super.key,
     required this.message,
@@ -19,6 +19,7 @@ class VehicleErrorState extends StatelessWidget {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Center(
       child: Padding(
         padding: const EdgeInsets.all(32),
@@ -40,7 +41,7 @@ class VehicleErrorState extends StatelessWidget {
             ),
             const SizedBox(height: 24),
             Text(
-              'Something went wrong',
+              l10n.somethingWentWrong,
               style: AppTypography.headlineMd,
               textAlign: TextAlign.center,
             ),
@@ -57,7 +58,7 @@ class VehicleErrorState extends StatelessWidget {
             SizedBox(
               width: 200,
               child: CustomButton(
-                text: 'Try Again',
+                text: l10n.tryAgain,
                 onPressed: onRetry,
               ),
             ),

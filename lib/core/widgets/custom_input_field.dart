@@ -1,6 +1,6 @@
 // lib/core/widgets/custom_input_field.dart
 // Input field: 56px height, subtle bg, 2px primary border on focus. Uses Lucide icons.
-
+// LOCALIZED: prefix-icon detection now works with EN AND FR labels.
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../theme/app_colors.dart';
@@ -98,16 +98,24 @@ class CustomInputField extends StatelessWidget {
     );
   }
 
+  /// Icon detection works for BOTH supported languages:
+  /// EN: "Email or Phone Number", "Password"
+  /// FR: "E-mail ou numéro de téléphone", "Mot de passe"
   Widget? _getPrefixIcon() {
-    if (label.toLowerCase().contains('email') ||
-        label.toLowerCase().contains('phone')) {
+    final l = label.toLowerCase();
+    if (l.contains('email') ||
+        l.contains('e-mail') ||
+        l.contains('mail') ||
+        l.contains('phone') ||
+        l.contains('téléphone') ||
+        l.contains('identifiant')) {
       return const Icon(
         LucideIcons.user,
         color: AppColors.outline,
         size: 20,
       );
     }
-    if (label.toLowerCase().contains('password')) {
+    if (l.contains('password') || l.contains('mot de passe')) {
       return const Icon(
         LucideIcons.lock,
         color: AppColors.outline,

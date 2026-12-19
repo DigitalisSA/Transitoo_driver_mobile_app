@@ -2,22 +2,21 @@
 //
 // Multi-request selection modal.
 //
-// PROBLEM
-// ───────
-// The previous flow opened one RequestAlertModal per incoming request.
-// When several requests arrived in quick succession, dialogs stacked on
-// top of each other and the driver had no way to compare them.
+// ★ NAVIGATION FIX — "Top Up Wallet" showed a grey screen.
+//   OLD: Navigator.maybePop() (async, pops whatever is ON TOP) then push
+//   WalletScreen. maybePop bailed because the wallet was already on top,
+//   so this dialog stayed; the empty-queue post-frame maybePop then popped
+//   WalletScreen instead of this dialog → only this dialog's empty barrier
+//   remained (grey screen).
+//   NOW: every auto-close goes through _closeIfCurrent(), which pops THIS
+//   route only, synchronously, and only while it is still the current
+//   route. The wallet is pushed AFTER the dialog is closed, so nothing
+//   can pop it.
 //
-// SOLUTION
-// ────────
-// This modal reads from RequestQueueManager and renders every pending
-// request as an expandable card. The driver can compare price, distance,
-// ETA and addresses side-by-side, then tap to expand and accept/decline
-// the one that suits them best.
-//
-// The accept/decline API calls are IDENTICAL to RequestAlertModal — only
-// the presentation layer changed.
-
+// FULLY LOCALIZED: every label, hint, fallback and error. Backend /
+// service messages are routed through AppLocalizations.backendMessage(),
+// and model sentinels ('Unknown', 'N/A') are translated at DISPLAY time
+// only — the API contract is untouched.
 import 'dart:async';
 import 'package:driver_app/screens/active_delivery_screen.dart';
 import 'package:flutter/material.dart';
@@ -29,18 +28,23 @@ import '../services/geocoding_service.dart';
 import '../services/navigation_service.dart';
 import '../services/notification_service.dart';
 import '../services/order_service.dart';
+import 'package:driver_app/screens/wallet_screen.dart';
+import '../services/order_alert_sound_service.dart';
+import '../services/points_gate_service.dart';
+import 'points_gate_modal.dart';
 import '../services/request_manager.dart';
 import '../services/request_queue_manager.dart';
 import '../services/user_service.dart';
 import '../theme/app_colors.dart';
+import '../services/request_address_resolver.dart';
 import '../theme/app_typography.dart';
 import '../utils/currency_formatter.dart';
 import 'custom_button.dart';
+import '../l10n/app_localizations.dart';
 
 // ═══════════════════════════════════════════════════════════════════
 // MultiRequestAlertModal
 // ═══════════════════════════════════════════════════════════════════
-
 class MultiRequestAlertModal extends StatefulWidget {
   const MultiRequestAlertModal({super.key});
 
@@ -62,16 +66,14 @@ class MultiRequestAlertModal extends StatefulWidget {
 
 class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
   StreamSubscription<String>? _cancelledSub;
-
-  /// Request IDs that the client has cancelled — shown briefly with a
-  /// banner before being removed from the queue.
   final Set<String> _cancelledByClientIds = {};
 
   @override
   void initState() {
     super.initState();
-    _cancelledSub = NotificationService.instance.requestCancelledStream
-        .listen(_onRequestCancelled);
+    _cancelledSub = NotificationService.instance.requestCancelledStream.listen(
+      _onRequestCancelled,
+    );
   }
 
   @override
@@ -80,53 +82,107 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
     super.dispose();
   }
 
+  /// ★ THE FIX. Closes THIS dialog only, synchronously, and only while it
+  /// is still the navigator's current route.
+  ///
+  /// Never use maybePop() for auto-close here: it is asynchronous and pops
+  /// whatever is on TOP. Once WalletScreen / ActiveDeliveryScreen has been
+  /// pushed, a stray maybePop (post-frame rebuild or delayed callback)
+  /// removes THAT screen instead, leaving this dialog's empty barrier
+  /// stuck over Home — the grey screen.
+  void _closeIfCurrent() {
+    if (!mounted) return;
+    final route = ModalRoute.of(context);
+    if (route != null && route.isCurrent) {
+      Navigator.of(context).pop();
+    }
+  }
+
   void _onRequestCancelled(String requestId) {
     if (!mounted) return;
     final queue = RequestQueueManager.instance.requests;
     if (!queue.any((r) => r.requestId == requestId)) return;
-
     setState(() => _cancelledByClientIds.add(requestId));
-
-    // Give the driver a moment to see the cancellation banner, then
-    // drop the request from the queue.
     Future.delayed(const Duration(milliseconds: 1800), () {
       if (!mounted) return;
       RequestQueueManager.instance.removeRequest(requestId);
       setState(() => _cancelledByClientIds.remove(requestId));
-      if (RequestQueueManager.instance.isEmpty) {
-        Navigator.of(context).maybePop();
-      }
+      _closeIfCurrent();
     });
   }
 
   void _handleMinimize() {
     final queue = RequestQueueManager.instance.requests;
     if (queue.isEmpty) {
-      Navigator.of(context).maybePop();
+      _closeIfCurrent();
       return;
     }
-    // Store the first request so the floating chip has something to show.
-    // The chip's onTap reopens THIS modal, which reads the full queue —
-    // so no request is lost.
     RequestManager.instance.minimize(
       request: queue.first,
       onAccept: (r) => RequestQueueManager.instance.invokeAccept(r),
       onDecline: (r) => RequestQueueManager.instance.invokeDecline(r),
     );
-    Navigator.of(context).maybePop();
+    _closeIfCurrent();
   }
 
-  // ─── Accept flow (identical API calls to RequestAlertModal) ──────────
-
   Future<void> _acceptRequest(DriverRequest request) async {
+    // Capture BEFORE any await — safe context use.
+    final l10n = AppLocalizations.of(context);
+    final lang = Localizations.localeOf(context).languageCode;
     try {
       final driverId = await UserService.getDriverId();
       final token = await AuthService.getToken();
       final companyId = await UserService.getCompanyId();
+
       if (driverId == null || token == null) {
-        throw Exception('Authentication required');
+        throw Exception(l10n.authRequired);
       }
 
+      // ═══════════════════════════════════════════════════════
+      // POINTS GATE — before ANY assignment call.
+      // Freelance only; required = order price / fcfaPerPoint.
+      // ═══════════════════════════════════════════════════════
+      var gate = await PointsGateService.checkBeforeAccept(request: request);
+      while (!gate.canAccept) {
+        if (!mounted) return;
+        final action = await PointsGateModal.show(context, gate);
+        if (!mounted) return;
+
+        if (action == PointsGateAction.retry) {
+          gate = await PointsGateService.checkBeforeAccept(request: request);
+          continue;
+        }
+
+        // 1) Close the offer locally (queue listener stops the ring).
+        RequestQueueManager.instance.removeRequest(request.requestId);
+        if (RequestManager.instance.request?.requestId == request.requestId) {
+          RequestManager.instance.dismiss();
+        }
+
+        // 2) ★ Close THIS dialog SYNCHRONOUSLY, before any push.
+        //    Only when nothing is left to show — otherwise the remaining
+        //    offers stay available underneath the wallet.
+        if (RequestQueueManager.instance.isEmpty) {
+          _closeIfCurrent();
+        }
+
+        // 3) ★ Top-up → open the wallet. The dialog is already closed /
+        //    closing beneath it, and no auto-close can pop the wallet now.
+        if (action == PointsGateAction.topUpWallet) {
+          NotificationService.instance.allowRequestAgain(request.requestId);
+          final navContext = NavigationService.currentContext;
+          if (navContext != null) {
+            Navigator.of(navContext).push(
+              MaterialPageRoute(builder: (_) => const WalletScreen()),
+            );
+          }
+        }
+        return; // ← never reach assignDriver when blocked
+      }
+
+      // ═══════════════════════════════════════════════════════
+      // Gate passed (or non-freelance) → original flow.
+      // ═══════════════════════════════════════════════════════
       final result = await OrderService.assignDriver(
         orderId: request.requestId,
         driverId: driverId,
@@ -163,32 +219,34 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
           final dropoffLng = parseDouble(apiData['dropoffLng']);
 
           enriched = request.copyWith(
-            pickupLocation:
-                (pickupLat != null && pickupLng != null)
-                    ? LatLng(pickupLat, pickupLng)
-                    : request.pickupLocation,
-            dropoffLocation:
-                (dropoffLat != null && dropoffLng != null)
-                    ? LatLng(dropoffLat, dropoffLng)
-                    : request.dropoffLocation,
+            pickupLocation: (pickupLat != null && pickupLng != null)
+                ? LatLng(pickupLat, pickupLng)
+                : request.pickupLocation,
+            dropoffLocation: (dropoffLat != null && dropoffLng != null)
+                ? LatLng(dropoffLat, dropoffLng)
+                : request.dropoffLocation,
             distanceKm: parseDouble(apiData['distanceKm']),
             etaMinutes: parseInt(apiData['durationMinutes']),
-            clientPrice:
-                apiData['price']?.toString() ?? request.clientPrice,
+            clientPrice: apiData['price']?.toString() ?? request.clientPrice,
           );
         }
 
-        // Invoke the caller's accept hook (e.g. mark driver as busy).
-        await RequestQueueManager.instance.invokeAccept(enriched);
+        final resolved = await RequestAddressResolver.resolveForRequest(
+          enriched,
+          languageCode: lang,
+        );
+        enriched = enriched.copyWith(
+          pickupAddressName: resolved.pickup,
+          dropoffAddressName: resolved.dropoff,
+        );
 
-        // The driver is now busy — discard any remaining offers.
+        await RequestQueueManager.instance.invokeAccept(enriched);
         RequestQueueManager.instance.clear();
         RequestManager.instance.dismiss();
 
         if (!mounted) return;
-        Navigator.of(context).pop(); // close multi-modal
+        _closeIfCurrent(); // synchronous close, THEN push delivery
 
-        // Navigate to the active delivery screen.
         final navContext = NavigationService.currentContext;
         if (navContext != null) {
           Navigator.of(navContext).push(
@@ -199,29 +257,24 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
           );
         }
       } else {
-        throw Exception(result['message'] ?? 'Request already taken');
+        throw Exception(result['message'] ?? l10n.requestAlreadyTaken);
       }
     } catch (e, st) {
       print('[MultiRequestAlertModal] Accept error: $e\n$st');
       if (!mounted) return;
+      final raw = e.toString().replaceFirst('Exception: ', '');
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content: Text(e.toString().replaceFirst('Exception: ', '')),
+          content: Text(AppLocalizations.of(context).backendMessage(raw)),
           backgroundColor: AppColors.error,
           behavior: SnackBarBehavior.floating,
-          shape:
-              RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
+          shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         ),
       );
-      // Remove the failed request — it's no longer actionable.
       RequestQueueManager.instance.removeRequest(request.requestId);
-      if (RequestQueueManager.instance.isEmpty) {
-        Navigator.of(context).maybePop();
-      }
+      _closeIfCurrent();
     }
   }
-
-  // ─── Decline flow (opens cancellation sheet, same as RequestAlertModal) ──
 
   Future<void> _declineRequest(DriverRequest request) async {
     await showModalBottomSheet(
@@ -232,17 +285,12 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
       builder: (_) => _CancellationSheet(
         request: request,
         onCancelled: () {
-          // Remove from queue after successful cancellation.
           RequestQueueManager.instance.removeRequest(request.requestId);
-          if (RequestQueueManager.instance.isEmpty && mounted) {
-            Navigator.of(context).maybePop();
-          }
+          _closeIfCurrent();
         },
       ),
     );
   }
-
-  // ─── Build ────────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -254,10 +302,12 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
         valueListenable: RequestQueueManager.instance.queueNotifier,
         builder: (context, requests, _) {
           if (requests.isEmpty) {
-            // Queue drained (e.g. client cancelled the last one) — close.
-            WidgetsBinding.instance.addPostFrameCallback((_) {
-              if (mounted) Navigator.of(context).maybePop();
-            });
+            // ★ Guarded self-close only. The old unguarded maybePop()
+            // popped whatever was on top — it killed WalletScreen right
+            // after the points-gate "Top Up" push (grey barrier bug).
+            WidgetsBinding.instance.addPostFrameCallback(
+              (_) => _closeIfCurrent(),
+            );
             return const SizedBox.shrink();
           }
           return ValueListenableBuilder<String?>(
@@ -286,8 +336,7 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
                       Flexible(
                         child: ListView.separated(
                           shrinkWrap: true,
-                          padding:
-                              const EdgeInsets.fromLTRB(12, 8, 12, 16),
+                          padding: const EdgeInsets.fromLTRB(12, 8, 12, 16),
                           itemCount: requests.length,
                           separatorBuilder: (_, __) =>
                               const SizedBox(height: 10),
@@ -297,8 +346,9 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
                               key: ValueKey(req.requestId),
                               request: req,
                               isExpanded: expandedId == req.requestId,
-                              isCancelled: _cancelledByClientIds
-                                  .contains(req.requestId),
+                              isCancelled: _cancelledByClientIds.contains(
+                                req.requestId,
+                              ),
                               onExpand: () => RequestQueueManager.instance
                                   .expand(req.requestId),
                               onAccept: () => _acceptRequest(req),
@@ -319,6 +369,7 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
   }
 
   Widget _buildHeader(int count) {
+    final l10n = AppLocalizations.of(context);
     return Container(
       width: double.infinity,
       padding: const EdgeInsets.fromLTRB(20, 16, 16, 16),
@@ -328,24 +379,29 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
           Row(
             mainAxisAlignment: MainAxisAlignment.spaceBetween,
             children: [
-              // Badge: "3 NEW REQUESTS" / "NEW REQUEST"
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 6),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 6,
+                ),
                 decoration: BoxDecoration(
                   color: AppColors.navOrange.withOpacity(0.15),
                   borderRadius: BorderRadius.circular(20),
                   border: Border.all(
-                      color: AppColors.navOrange.withOpacity(0.3)),
+                    color: AppColors.navOrange.withOpacity(0.3),
+                  ),
                 ),
                 child: Row(
                   mainAxisSize: MainAxisSize.min,
                   children: [
-                    const Icon(LucideIcons.bell,
-                        size: 14, color: AppColors.navOrange),
+                    const Icon(
+                      LucideIcons.bell,
+                      size: 14,
+                      color: AppColors.navOrange,
+                    ),
                     const SizedBox(width: 6),
                     Text(
-                      count > 1 ? '$count NEW REQUESTS' : 'NEW REQUEST',
+                      count > 1 ? l10n.newRequests(count) : l10n.newRequest,
                       style: AppTypography.labelMd.copyWith(
                         color: AppColors.navOrange,
                         fontWeight: FontWeight.w700,
@@ -355,24 +411,55 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
                   ],
                 ),
               ),
-              // Minimize button
-              GestureDetector(
-                onTap: _handleMinimize,
-                child: Container(
-                  padding: const EdgeInsets.all(6),
-                  decoration: BoxDecoration(
-                    color: Colors.white.withOpacity(0.1),
-                    borderRadius: BorderRadius.circular(8),
+              // Mute toggle + minimize, side by side.
+              Row(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  ValueListenableBuilder<bool>(
+                    valueListenable:
+                        OrderAlertSoundService.instance.mutedNotifier,
+                    builder: (context, muted, _) {
+                      return GestureDetector(
+                        onTap: () =>
+                            OrderAlertSoundService.instance.toggleMute(),
+                        child: Container(
+                          padding: const EdgeInsets.all(6),
+                          decoration: BoxDecoration(
+                            color: Colors.white.withOpacity(0.1),
+                            borderRadius: BorderRadius.circular(8),
+                          ),
+                          child: Icon(
+                            muted ? LucideIcons.volume_x : LucideIcons.volume_2,
+                            color: muted ? AppColors.navOrange : Colors.white70,
+                            size: 18,
+                          ),
+                        ),
+                      );
+                    },
                   ),
-                  child: const Icon(LucideIcons.chevron_down,
-                      color: Colors.white70, size: 18),
-                ),
+                  const SizedBox(width: 8),
+                  GestureDetector(
+                    onTap: _handleMinimize,
+                    child: Container(
+                      padding: const EdgeInsets.all(6),
+                      decoration: BoxDecoration(
+                        color: Colors.white.withOpacity(0.1),
+                        borderRadius: BorderRadius.circular(8),
+                      ),
+                      child: const Icon(
+                        LucideIcons.chevron_down,
+                        color: Colors.white70,
+                        size: 18,
+                      ),
+                    ),
+                  ),
+                ],
               ),
             ],
           ),
           const SizedBox(height: 14),
           Text(
-            count > 1 ? 'Choose a request to accept' : 'New ride request',
+            count > 1 ? l10n.chooseRequestToAccept : l10n.newRideRequest,
             style: AppTypography.headlineLg.copyWith(
               color: AppColors.onPrimary,
               fontSize: 22,
@@ -381,9 +468,7 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
           ),
           const SizedBox(height: 4),
           Text(
-            count > 1
-                ? 'Compare price, distance and ETA before accepting'
-                : 'A client needs a ride in your area',
+            count > 1 ? l10n.compareBeforeAccepting : l10n.clientNeedsRide,
             style: AppTypography.bodySm.copyWith(
               color: const Color(0xFF94A3B8),
             ),
@@ -396,9 +481,8 @@ class _MultiRequestAlertModalState extends State<MultiRequestAlertModal> {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// REQUEST CARD — one per pending request, expandable to reveal actions
+// REQUEST CARD
 // ═══════════════════════════════════════════════════════════════════
-
 class _RequestCard extends StatefulWidget {
   final DriverRequest request;
   final bool isExpanded;
@@ -434,84 +518,37 @@ class _RequestCardState extends State<_RequestCard> {
     _loadAddresses();
   }
 
-  // ─── Geocoding (same priority logic as RequestAlertModal) ───────────
-
+  // One resolver for every surface. Explicit usable address fields win;
+  // otherwise the coordinates are reverse-geocoded into a REAL
+  // street/city name (cached, in the driver's language). Failures return
+  // null → the build shows the localized fallback and a later rebuild
+  // can retry. Placeholders and raw coordinate strings are never
+  // displayed as addresses.
   Future<void> _loadAddresses() async {
-    final req = widget.request;
-
-    // Priority 1: pre-parsed address fields from the payload
-    final hasPickup = req.pickupAddressName != null &&
-        req.pickupAddressName!.isNotEmpty &&
-        req.pickupAddressName != 'Pickup Location';
-    final hasDropoff = req.dropoffAddressName != null &&
-        req.dropoffAddressName!.isNotEmpty &&
-        req.dropoffAddressName != 'Drop-off Location';
-
-    if (hasPickup && hasDropoff) {
-      _pickupAddress = _buildAddress(req.pickupAddressName,
-          req.pickupAddressStreet, req.pickupAddressCity);
-      _dropoffAddress = _buildAddress(req.dropoffAddressName,
-          req.dropoffAddressStreet, req.dropoffAddressCity);
-      if (mounted) setState(() => _isGeocoding = false);
-      return;
-    }
-
-    // Priority 2: reverse geocode from coordinates
-    if (req.pickupLocation != null || req.dropoffLocation != null) {
-      try {
-        final results = await Future.wait([
-          req.pickupLocation != null
-              ? GeocodingService.reverseGeocode(
-                  req.pickupLocation!.latitude,
-                  req.pickupLocation!.longitude,
-                )
-              : Future.value(null),
-          req.dropoffLocation != null
-              ? GeocodingService.reverseGeocode(
-                  req.dropoffLocation!.latitude,
-                  req.dropoffLocation!.longitude,
-                )
-              : Future.value(null),
-        ]);
-        if (mounted) {
-          setState(() {
-            _pickupAddress = results[0] ?? 'Nearby location';
-            _dropoffAddress = results[1] ?? 'Nearby location';
-            _isGeocoding = false;
-          });
-        }
-      } catch (_) {
-        if (mounted) {
-          setState(() {
-            _pickupAddress = 'Nearby location';
-            _dropoffAddress = 'Nearby location';
-            _isGeocoding = false;
-          });
-        }
-      }
-    } else {
-      if (mounted) {
-        setState(() {
-          _pickupAddress = 'Nearby location';
-          _dropoffAddress = 'Nearby location';
-          _isGeocoding = false;
-        });
-      }
-    }
+    final lang = Localizations.localeOf(context).languageCode;
+    final resolved = await RequestAddressResolver.resolveForRequest(
+      widget.request,
+      languageCode: lang,
+    );
+    if (!mounted) return;
+    setState(() {
+      _pickupAddress = resolved.pickup;
+      _dropoffAddress = resolved.dropoff;
+      _isGeocoding = false;
+    });
   }
 
-  String _buildAddress(String? name, String? street, String? city) {
-    final parts = <String>[];
-    if (name != null && name.isNotEmpty) parts.add(name);
-    if (street != null && street.isNotEmpty) parts.add(street);
-    if (city != null && city.isNotEmpty) parts.add(city);
-    return parts.isNotEmpty ? parts.join(', ') : 'Unknown location';
+  /// LOCALIZED: the model's 'Unknown' sentinel never reaches the UI.
+  String _clientName(AppLocalizations l10n) {
+    final n = widget.request.clientName.trim();
+    if (n.isEmpty || n == 'Unknown') return l10n.unknownClient;
+    return n;
   }
-
-  // ─── Display helpers ────────────────────────────────────────────────
 
   String get _initials {
-    final parts = widget.request.clientName.trim().split(RegExp(r'\s+'));
+    final raw = widget.request.clientName.trim();
+    if (raw.isEmpty || raw == 'Unknown') return '?';
+    final parts = raw.split(RegExp(r'\s+'));
     if (parts.isEmpty || parts.first.isEmpty) return '?';
     return parts
         .take(2)
@@ -519,26 +556,33 @@ class _RequestCardState extends State<_RequestCard> {
         .join();
   }
 
-  String get _priceDisplay {
+  String _priceDisplay(AppLocalizations l10n) {
+    final raw = widget.request.clientPrice.trim();
+    if (raw.isEmpty || raw == 'N/A') return l10n.notAvailable;
     try {
-      final cleaned =
-          widget.request.clientPrice.replaceAll(RegExp(r'[^\d.]'), '');
+      final cleaned = raw.replaceAll(RegExp(r'[^\d.]'), '');
       final parsed = double.tryParse(cleaned);
       if (parsed != null) return CurrencyFormatter.formatFCFA(parsed);
     } catch (_) {}
-    return widget.request.clientPrice;
+    return raw;
+  }
+
+  /// LOCALIZED: 'N/A' phone sentinel → N/A / N/D.
+  String _phoneDisplay(AppLocalizations l10n) {
+    final p = widget.request.clientPhone.trim();
+    if (p.isEmpty || p == 'N/A') return l10n.notAvailable;
+    return p;
   }
 
   String get _timeAgo {
+    final l10n = AppLocalizations.of(context);
     final received = widget.request.receivedAt;
     if (received == null) return '';
     final diff = DateTime.now().difference(received);
-    if (diff.inSeconds < 60) return '${diff.inSeconds}s ago';
-    if (diff.inMinutes < 60) return '${diff.inMinutes}m ago';
-    return '${diff.inHours}h ago';
+    if (diff.inSeconds < 60) return l10n.secondsAgo(diff.inSeconds);
+    if (diff.inMinutes < 60) return l10n.minutesAgo(diff.inMinutes);
+    return l10n.hoursAgo(diff.inHours);
   }
-
-  // ─── Build ──────────────────────────────────────────────────────────
 
   @override
   Widget build(BuildContext context) {
@@ -588,14 +632,13 @@ class _RequestCardState extends State<_RequestCard> {
     );
   }
 
-  /// Collapsed summary — always visible. Shows client, addresses, stats, price.
   Widget _buildSummary() {
+    final l10n = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.all(14),
       child: Row(
         crossAxisAlignment: CrossAxisAlignment.start,
         children: [
-          // Avatar with initials
           Container(
             width: 40,
             height: 40,
@@ -614,13 +657,12 @@ class _RequestCardState extends State<_RequestCard> {
             ),
           ),
           const SizedBox(width: 12),
-          // Name + addresses + stats
           Expanded(
             child: Column(
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  widget.request.clientName,
+                  _clientName(l10n),
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 15,
                     fontWeight: FontWeight.w700,
@@ -633,19 +675,18 @@ class _RequestCardState extends State<_RequestCard> {
                   icon: LucideIcons.map_pin,
                   color: AppColors.navOrange,
                   text: _isGeocoding
-                      ? 'Loading pickup...'
-                      : (_pickupAddress ?? 'Unknown'),
+                      ? l10n.loadingPickup
+                      : (_pickupAddress ?? l10n.unknownLocation),
                 ),
                 const SizedBox(height: 4),
                 _buildAddressLine(
                   icon: LucideIcons.flag,
                   color: AppColors.error,
                   text: _isGeocoding
-                      ? 'Loading drop-off...'
-                      : (_dropoffAddress ?? 'Unknown'),
+                      ? l10n.loadingDropoff
+                      : (_dropoffAddress ?? l10n.unknownLocation),
                 ),
                 const SizedBox(height: 8),
-                // Stats row: distance · ETA · time ago
                 Wrap(
                   crossAxisAlignment: WrapCrossAlignment.center,
                   spacing: 10,
@@ -667,14 +708,13 @@ class _RequestCardState extends State<_RequestCard> {
             ),
           ),
           const SizedBox(width: 8),
-          // Price (right-aligned, big, fleet-green)
           Column(
             crossAxisAlignment: CrossAxisAlignment.end,
             children: [
               SizedBox(
                 width: 92,
                 child: Text(
-                  _priceDisplay,
+                  _priceDisplay(l10n),
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 14,
                     fontWeight: FontWeight.w800,
@@ -742,22 +782,18 @@ class _RequestCardState extends State<_RequestCard> {
     );
   }
 
-  /// Extra details shown only when expanded.
   Widget _buildExpandedDetails() {
+    final l10n = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 12, 14, 8),
       child: Column(
         children: [
-          _detailRow(
-            LucideIcons.phone,
-            'Phone',
-            widget.request.clientPhone,
-          ),
+          _detailRow(LucideIcons.phone, l10n.phone, _phoneDisplay(l10n)),
           const SizedBox(height: 8),
           _detailRow(
             LucideIcons.banknote,
-            'Price',
-            _priceDisplay,
+            l10n.price,
+            _priceDisplay(l10n),
             valueColor: AppColors.fleetGreen,
           ),
         ],
@@ -765,8 +801,12 @@ class _RequestCardState extends State<_RequestCard> {
     );
   }
 
-  Widget _detailRow(IconData icon, String label, String value,
-      {Color? valueColor}) {
+  Widget _detailRow(
+    IconData icon,
+    String label,
+    String value, {
+    Color? valueColor,
+  }) {
     return Row(
       children: [
         Icon(icon, size: 14, color: AppColors.onSurfaceVariant),
@@ -795,14 +835,14 @@ class _RequestCardState extends State<_RequestCard> {
     );
   }
 
-  /// Accept + Cancel buttons shown when expanded.
   Widget _buildActions() {
+    final l10n = AppLocalizations.of(context);
     return Padding(
       padding: const EdgeInsets.fromLTRB(14, 8, 14, 14),
       child: Column(
         children: [
           CustomButton(
-            text: _isAccepting ? 'Accepting...' : 'Accept Request',
+            text: _isAccepting ? l10n.accepting : l10n.acceptRequest,
             onPressed: (_isAccepting || _isDeclining)
                 ? null
                 : () async {
@@ -845,7 +885,7 @@ class _RequestCardState extends State<_RequestCard> {
                       ),
                     )
                   : Text(
-                      'Cancel Request',
+                      l10n.cancelRequest,
                       style: AppTypography.labelLg.copyWith(
                         color: AppColors.error,
                         fontWeight: FontWeight.w600,
@@ -858,8 +898,8 @@ class _RequestCardState extends State<_RequestCard> {
     );
   }
 
-  /// Card variant shown briefly when the client cancels a request.
   Widget _buildCancelledCard() {
+    final l10n = AppLocalizations.of(context);
     return Container(
       padding: const EdgeInsets.all(14),
       decoration: BoxDecoration(
@@ -869,12 +909,15 @@ class _RequestCardState extends State<_RequestCard> {
       ),
       child: Row(
         children: [
-          const Icon(LucideIcons.circle_alert,
-              color: AppColors.error, size: 18),
+          const Icon(
+            LucideIcons.circle_alert,
+            color: AppColors.error,
+            size: 18,
+          ),
           const SizedBox(width: 10),
           Expanded(
             child: Text(
-              'Client cancelled: ${widget.request.clientName}',
+              l10n.clientCancelledNamed(_clientName(l10n)),
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.error,
                 fontWeight: FontWeight.w600,
@@ -888,25 +931,26 @@ class _RequestCardState extends State<_RequestCard> {
 }
 
 // ═══════════════════════════════════════════════════════════════════
-// CANCELLATION SHEET — same flow as RequestAlertModal's sheet.
-// Extracted here so the multi-modal can reuse it without depending on
-// the single-request modal's private state.
+// CANCELLATION SHEET
 // ═══════════════════════════════════════════════════════════════════
-
 class _CancellationReason {
   final String id;
   final String code;
   final String label;
+
   _CancellationReason({
     required this.id,
     required this.code,
     required this.label,
   });
+
+  /// Defensive parsing: the API may send numeric ids — a raw `as String`
+  /// cast would throw and silently empty the reason list.
   factory _CancellationReason.fromJson(Map<String, dynamic> json) =>
       _CancellationReason(
-        id: json['id'] as String,
-        code: json['code'] as String,
-        label: json['label'] as String,
+        id: json['id']?.toString() ?? '',
+        code: json['code']?.toString() ?? '',
+        label: json['label']?.toString() ?? '',
       );
 }
 
@@ -954,8 +998,10 @@ class _CancellationSheetState extends State<_CancellationSheet> {
       if (result['success'] == true && result['data'] != null) {
         final data = result['data'] as List;
         setState(() {
-          _reasons =
-              data.map((j) => _CancellationReason.fromJson(j)).toList();
+          _reasons = data
+              .map((j) => _CancellationReason.fromJson(j as Map<String, dynamic>))
+              .where((r) => r.id.isNotEmpty)
+              .toList();
           _isLoading = false;
         });
       } else {
@@ -970,7 +1016,6 @@ class _CancellationSheetState extends State<_CancellationSheet> {
   Future<void> _submit() async {
     if (_selected == null || _isSubmitting) return;
     setState(() => _isSubmitting = true);
-
     final token = await AuthService.getToken();
     if (token == null) {
       if (mounted) setState(() => _isSubmitting = false);
@@ -989,16 +1034,20 @@ class _CancellationSheetState extends State<_CancellationSheet> {
     if (!mounted) return;
 
     if (result['success'] == true) {
-      // Invoke the caller's decline hook.
       await RequestQueueManager.instance.invokeDecline(widget.request);
-      Navigator.pop(context); // close sheet
+      Navigator.pop(context);
       widget.onCancelled();
     } else {
       setState(() => _isSubmitting = false);
+      final l10n = AppLocalizations.of(context);
+      final msg = result['message']?.toString();
       ScaffoldMessenger.of(context).showSnackBar(
         SnackBar(
-          content:
-              Text(result['message']?.toString() ?? 'Failed to cancel'),
+          content: Text(
+            (msg != null && msg.isNotEmpty)
+                ? l10n.backendMessage(msg)
+                : l10n.failedToCancel,
+          ),
           backgroundColor: AppColors.error,
         ),
       );
@@ -1007,6 +1056,7 @@ class _CancellationSheetState extends State<_CancellationSheet> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Container(
       padding: EdgeInsets.only(
         bottom: MediaQuery.of(context).viewInsets.bottom + 24,
@@ -1035,12 +1085,12 @@ class _CancellationSheetState extends State<_CancellationSheet> {
             ),
             const SizedBox(height: 24),
             Text(
-              'Cancel Request',
+              l10n.declineRequest,
               style: AppTypography.headlineMd.copyWith(fontSize: 20),
             ),
             const SizedBox(height: 8),
             Text(
-              'Select a reason for cancelling this request',
+              l10n.selectCancellationReason,
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.onSurfaceVariant,
               ),
@@ -1060,28 +1110,41 @@ class _CancellationSheetState extends State<_CancellationSheet> {
                 ),
                 child: Column(
                   children: [
-                    const Icon(LucideIcons.triangle_alert,
-                        size: 48, color: AppColors.navOrange),
+                    const Icon(
+                      LucideIcons.triangle_alert,
+                      size: 48,
+                      color: AppColors.navOrange,
+                    ),
                     const SizedBox(height: 12),
                     Text(
-                      'No cancellation reasons available',
+                      l10n.noCancellationReasons,
                       style: AppTypography.labelLg,
+                      textAlign: TextAlign.center,
+                    ),
+                    const SizedBox(height: 8),
+                    Text(
+                      l10n.tryAgainOrContactSupport,
+                      style: AppTypography.bodySm.copyWith(
+                        color: AppColors.onSurfaceVariant,
+                      ),
                       textAlign: TextAlign.center,
                     ),
                   ],
                 ),
               )
             else ...[
-              ..._reasons.map((r) => Padding(
-                    padding: const EdgeInsets.only(bottom: 12),
-                    child: _buildReasonTile(r),
-                  )),
+              ..._reasons.map(
+                (r) => Padding(
+                  padding: const EdgeInsets.only(bottom: 12),
+                  child: _buildReasonTile(r),
+                ),
+              ),
               const SizedBox(height: 16),
               TextField(
                 controller: _commentController,
                 decoration: InputDecoration(
-                  labelText: 'Additional comment (optional)',
-                  hintText: 'Add more details about cancellation',
+                  labelText: l10n.additionalCommentOptional,
+                  hintText: l10n.addMoreDetailsCancellation,
                   border: OutlineInputBorder(
                     borderRadius: BorderRadius.circular(12),
                   ),
@@ -1115,7 +1178,7 @@ class _CancellationSheetState extends State<_CancellationSheet> {
                           ),
                         )
                       : Text(
-                          'Confirm Cancellation',
+                          l10n.confirmCancellation,
                           style: AppTypography.labelLg.copyWith(
                             color: Colors.white,
                             fontSize: 16,
@@ -1129,8 +1192,7 @@ class _CancellationSheetState extends State<_CancellationSheet> {
               width: double.infinity,
               height: 48,
               child: OutlinedButton(
-                onPressed:
-                    _isSubmitting ? null : () => Navigator.pop(context),
+                onPressed: _isSubmitting ? null : () => Navigator.pop(context),
                 style: OutlinedButton.styleFrom(
                   side: BorderSide(color: AppColors.outline),
                   shape: RoundedRectangleBorder(
@@ -1138,9 +1200,10 @@ class _CancellationSheetState extends State<_CancellationSheet> {
                   ),
                 ),
                 child: Text(
-                  'Back',
-                  style: AppTypography.labelLg
-                      .copyWith(color: AppColors.onSurface),
+                  l10n.back,
+                  style: AppTypography.labelLg.copyWith(
+                    color: AppColors.onSurface,
+                  ),
                 ),
               ),
             ),
@@ -1175,8 +1238,7 @@ class _CancellationSheetState extends State<_CancellationSheet> {
                 reason.label,
                 style: AppTypography.bodyMd.copyWith(
                   color: AppColors.onSurface,
-                  fontWeight:
-                      isSelected ? FontWeight.w700 : FontWeight.w400,
+                  fontWeight: isSelected ? FontWeight.w700 : FontWeight.w400,
                 ),
               ),
             ),
@@ -1194,8 +1256,11 @@ class _CancellationSheetState extends State<_CancellationSheet> {
                 color: isSelected ? AppColors.error : Colors.transparent,
               ),
               child: isSelected
-                  ? const Icon(LucideIcons.check,
-                      size: 14, color: Colors.white)
+                  ? const Icon(
+                      LucideIcons.check,
+                      size: 14,
+                      color: Colors.white,
+                    )
                   : null,
             ),
           ],

@@ -1,20 +1,21 @@
 // lib/core/widgets/vehicle/vehicle_identity_card.dart
-// Identity card: VIN, Chassis, NIU with copy-to-clipboard.
-
+// Identity card: VIN, Chassis, NIU, Registration with copy-to-clipboard.
+// FULLY LOCALIZED. VIN / NIU are universal acronyms → kept as-is.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 
 class VehicleIdentityCard extends StatelessWidget {
   final VehicleModel vehicle;
-
   const VehicleIdentityCard({super.key, required this.vehicle});
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Container(
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
@@ -25,18 +26,18 @@ class VehicleIdentityCard extends StatelessWidget {
       ),
       child: Column(
         children: [
-          _VehicleInfoRow(label: 'VIN', value: vehicle.vin ?? 'N/A'),
+          _VehicleInfoRow(label: 'VIN', value: vehicle.vin ?? l10n.notAvailable),
           _divider(),
           _VehicleInfoRow(
-            label: 'Chassis Number',
-            value: vehicle.numeroChassis ?? 'N/A',
+            label: l10n.chassisNumber,
+            value: vehicle.numeroChassis ?? l10n.notAvailable,
           ),
           _divider(),
-          _VehicleInfoRow(label: 'NIU', value: vehicle.niu ?? 'N/A'),
+          _VehicleInfoRow(label: 'NIU', value: vehicle.niu ?? l10n.notAvailable),
           _divider(),
           _VehicleInfoRow(
-            label: 'Registration',
-            value: vehicle.immatriculation ?? 'N/A',
+            label: l10n.registrationLabel,
+            value: vehicle.immatriculation ?? l10n.notAvailable,
           ),
         ],
       ),
@@ -56,7 +57,6 @@ class VehicleIdentityCard extends StatelessWidget {
 class _VehicleInfoRow extends StatelessWidget {
   final String label;
   final String value;
-
   const _VehicleInfoRow({required this.label, required this.value});
 
   @override
@@ -103,10 +103,14 @@ class _VehicleInfoRow extends StatelessWidget {
   }
 
   void _copyToClipboard(BuildContext context, String value, String label) {
+    final l10n = AppLocalizations.of(context);
+    // Never copy the "N/A" placeholder to the clipboard.
+    if (value.trim().isEmpty || value == l10n.notAvailable) return;
+
     Clipboard.setData(ClipboardData(text: value));
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
-        content: Text('$label copied'),
+        content: Text(l10n.copiedLabel(label)),
         backgroundColor: AppColors.deepNavy,
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),

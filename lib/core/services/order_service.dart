@@ -128,7 +128,7 @@ class OrderService {
     print('[OrderService] Fetching cancellation reasons...');
     try {
       final url =
-          '${ApiConstants.ordersBaseUrl}/api/orders/cancellation-reasons?type=CANCEL&actor=DRIVER';
+          '${ApiConstants.ordersBaseUrl}/api/orders/cancellation-reasons?type=CANCELLATION&actor=DRIVER';
       print('[OrderService] URL: $url');
 
       final response = await http
@@ -175,7 +175,7 @@ class OrderService {
       final response = await http
           .patch(
             Uri.parse(
-              '${ApiConstants.ordersBaseUrl}/api/orders/$orderId/cancel',
+              '${ApiConstants.ordersBaseUrl}/api/orders/$orderId/reject',
             ),
             headers: {
               'accept': '*/*',

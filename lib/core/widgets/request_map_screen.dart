@@ -1,17 +1,29 @@
 // lib/core/widgets/request_map_screen.dart
+// Route overview map: driver → pickup → drop-off.
+// Same Google-grade marker language as ActiveDeliveryScreen:
+// teardrop pins (tip-anchored, halo labels), driver puck with
+// accuracy halo + pulse, white-cased routes, OSM attribution.
+// FULLY LOCALIZED. Long FR labels never overflow (halo text is
+// measured and ellipsized by the pin builder).
+
 import 'dart:async';
+
 import 'package:flutter/material.dart';
 import 'package:flutter_map/flutter_map.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import 'package:shared_preferences/shared_preferences.dart';
+
+import '../l10n/app_localizations.dart';
 import '../models/driver_request.dart';
 import '../services/location_service.dart';
 import '../theme/app_colors.dart';
 import '../theme/app_typography.dart';
+import 'map/osm_map_styles.dart';
+import 'map/pro_map_markers.dart';
 
 class RequestMapScreen extends StatefulWidget {
   final DriverRequest request;
-
   const RequestMapScreen({super.key, required this.request});
 
   @override
@@ -20,15 +32,26 @@ class RequestMapScreen extends StatefulWidget {
 
 class _RequestMapScreenState extends State<RequestMapScreen> {
   final MapController _mapController = MapController();
+
   LatLng? _driverPosition;
   String? _distanceToPickup;
   String? _distancePickupToDropoff;
   bool _loading = true;
+  OsmMapStyle _mapStyle = OsmMapStyle.standard;
 
   @override
   void initState() {
     super.initState();
+    _loadStyle();
     _initMap();
+  }
+
+  Future<void> _loadStyle() async {
+    final prefs = await SharedPreferences.getInstance();
+    if (!mounted) return;
+    setState(() {
+      _mapStyle = OsmMapStyleX.fromPref(prefs.getString('map_style'));
+    });
   }
 
   Future<void> _initMap() async {
@@ -37,7 +60,6 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
       if (mounted) setState(() => _loading = false);
       return;
     }
-
     final driverLatLng = LatLng(position.latitude, position.longitude);
     final dist = const Distance();
 
@@ -93,10 +115,10 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
         (minLat + maxLat) / 2,
         (minLng + maxLng) / 2,
       );
-
       final latSpan = maxLat - minLat;
       final lngSpan = maxLng - minLng;
       final maxSpan = latSpan > lngSpan ? latSpan : lngSpan;
+
       double zoom = 14.0;
       if (maxSpan > 0.1) {
         zoom = 11.0;
@@ -105,7 +127,6 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
       } else if (maxSpan > 0.02) {
         zoom = 13.0;
       }
-
       _mapController.move(center, zoom);
     } else {
       _mapController.move(driverPos, 15.0);
@@ -118,73 +139,83 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
     super.dispose();
   }
 
+  /// Shadow → white casing → colored core (same language as the
+  /// active-delivery map).
+  List<Polyline> _casedRoute(List<LatLng> pts, Color core) => [
+        Polyline(
+          points: pts,
+          color: Colors.black.withValues(alpha: 0.10),
+          strokeWidth: 9,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+        ),
+        Polyline(
+          points: pts,
+          color: Colors.white.withValues(alpha: 0.95),
+          strokeWidth: 7,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+        ),
+        Polyline(
+          points: pts,
+          color: core,
+          strokeWidth: 4,
+          strokeCap: StrokeCap.round,
+          strokeJoin: StrokeJoin.round,
+        ),
+      ];
+
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final pickup = widget.request.pickupLocation;
     final dropoff = widget.request.dropoffLocation;
 
-    // Build all polylines into a single list for one PolylineLayer
     final allPolylines = <Polyline>[];
     if (_driverPosition != null && pickup != null) {
-      allPolylines.add(
-        Polyline(
-          points: [_driverPosition!, pickup],
-          color: AppColors.navOrange,
-          strokeWidth: 3.5,
-        ),
+      allPolylines.addAll(
+        _casedRoute([_driverPosition!, pickup], AppColors.navOrange),
       );
     }
     if (pickup != null && dropoff != null) {
-      allPolylines.add(
-        Polyline(
-          points: [pickup, dropoff],
-          color: AppColors.fleetGreen,
-          strokeWidth: 3.5,
-        ),
+      allPolylines.addAll(
+        _casedRoute([pickup, dropoff], AppColors.fleetGreen),
       );
     }
 
-    // Build all markers into a single list for one MarkerLayer
     final allMarkers = <Marker>[];
-    if (_driverPosition != null) {
-      allMarkers.add(
-        Marker(
-          point: _driverPosition!,
-          width: 60,
-          height: 70,
-          child: const _MapMarker(
-            color: AppColors.deepNavy,
-            icon: LucideIcons.car,
-            label: 'You',
-          ),
-        ),
-      );
-    }
     if (pickup != null) {
       allMarkers.add(
-        Marker(
+        ProPinMarker.build(
+          key: const ValueKey('rm_pin_pickup'),
           point: pickup,
-          width: 60,
-          height: 70,
-          child: const _MapMarker(
-            color: AppColors.navOrange,
-            icon: LucideIcons.map_pin,
-            label: 'Pickup',
-          ),
+          color: AppColors.navOrange,
+          icon: LucideIcons.package,
+          label: l10n.pickup,
+          emphasized: true,
         ),
       );
     }
     if (dropoff != null) {
       allMarkers.add(
-        Marker(
+        ProPinMarker.build(
+          key: const ValueKey('rm_pin_dropoff'),
           point: dropoff,
-          width: 60,
-          height: 70,
-          child: const _MapMarker(
-            color: AppColors.fleetGreen,
-            icon: LucideIcons.flag,
-            label: 'Dropoff',
-          ),
+          color: AppColors.error,
+          icon: LucideIcons.flag,
+          label: l10n.delivery,
+        ),
+      );
+    }
+    if (_driverPosition != null) {
+      // Driver LAST → always on top of pins and routes.
+      allMarkers.add(
+        DriverLocationMarker.build(
+          key: const ValueKey('rm_driver_puck'),
+          point: _driverPosition!,
+          navigating: false,
+          accuracyRadiusPx: 30,
+          pulse: true,
         ),
       );
     }
@@ -199,33 +230,31 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
           onPressed: () => Navigator.of(context).pop(),
         ),
         title: Text(
-          'Route Map',
+          l10n.routeMap,
           style: AppTypography.labelLg.copyWith(color: Colors.white),
         ),
         centerTitle: true,
       ),
       body: _loading
           ? const Center(
-              child: CircularProgressIndicator(color: AppColors.deepNavy))
+              child: CircularProgressIndicator(color: AppColors.deepNavy),
+            )
           : Column(
               children: [
-                // ── Distance info cards ──
                 if (_distanceToPickup != null)
                   _DistanceCard(
                     icon: LucideIcons.navigation,
                     iconColor: AppColors.navOrange,
-                    label: 'Distance to pickup',
+                    label: l10n.distanceToPickup,
                     value: _distanceToPickup!,
                   ),
                 if (_distancePickupToDropoff != null)
                   _DistanceCard(
                     icon: LucideIcons.flag,
                     iconColor: AppColors.fleetGreen,
-                    label: 'Pickup to dropoff',
+                    label: l10n.pickupToDropoff,
                     value: _distancePickupToDropoff!,
                   ),
-
-                // ── Map ──
                 Expanded(
                   child: FlutterMap(
                     mapController: _mapController,
@@ -236,36 +265,43 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
                       initialZoom: 14.0,
                     ),
                     children: [
-                      TileLayer(
-                        urlTemplate:
-                            'https://tile.openstreetmap.org/{z}/{x}/{y}.png',
-                        userAgentPackageName: 'com.transitoo.driver',
-                      ),
+                      buildOsmTileLayer(_mapStyle),
                       if (allPolylines.isNotEmpty)
                         PolylineLayer(polylines: allPolylines),
                       if (allMarkers.isNotEmpty)
                         MarkerLayer(markers: allMarkers),
+                      const Positioned(
+                        left: 10,
+                        bottom: 10,
+                        child: OsmAttributionChip(),
+                      ),
                     ],
                   ),
                 ),
-
-                // ── Legend ──
                 Container(
                   width: double.infinity,
                   padding: const EdgeInsets.symmetric(
-                      vertical: 14, horizontal: 24),
+                    vertical: 14,
+                    horizontal: 24,
+                  ),
                   color: AppColors.surfaceContainerLowest,
                   child: Row(
                     mainAxisAlignment: MainAxisAlignment.spaceEvenly,
                     children: [
-                      const _LegendItem(
-                          color: AppColors.deepNavy, label: 'You'),
+                      _LegendItem(
+                        color: AppColors.fleetGreen,
+                        label: l10n.youLabel,
+                      ),
                       if (pickup != null)
-                        const _LegendItem(
-                            color: AppColors.navOrange, label: 'Pickup'),
+                        _LegendItem(
+                          color: AppColors.navOrange,
+                          label: l10n.pickup,
+                        ),
                       if (dropoff != null)
-                        const _LegendItem(
-                            color: AppColors.fleetGreen, label: 'Dropoff'),
+                        _LegendItem(
+                          color: AppColors.error,
+                          label: l10n.delivery,
+                        ),
                     ],
                   ),
                 ),
@@ -275,7 +311,6 @@ class _RequestMapScreenState extends State<RequestMapScreen> {
   }
 }
 
-// ── Distance info card ──
 class _DistanceCard extends StatelessWidget {
   final IconData icon;
   final Color iconColor;
@@ -297,8 +332,9 @@ class _DistanceCard extends StatelessWidget {
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         border: Border(
-          bottom:
-              BorderSide(color: AppColors.outlineVariant.withOpacity(0.3)),
+          bottom: BorderSide(
+            color: AppColors.outlineVariant.withValues(alpha: 0.3),
+          ),
         ),
       ),
       child: Row(
@@ -307,7 +343,7 @@ class _DistanceCard extends StatelessWidget {
             width: 36,
             height: 36,
             decoration: BoxDecoration(
-              color: iconColor.withOpacity(0.12),
+              color: iconColor.withValues(alpha: 0.12),
               shape: BoxShape.circle,
             ),
             child: Icon(icon, color: iconColor, size: 18),
@@ -319,8 +355,9 @@ class _DistanceCard extends StatelessWidget {
               children: [
                 Text(
                   label,
-                  style: AppTypography.bodySm
-                      .copyWith(color: AppColors.onSurfaceVariant),
+                  style: AppTypography.bodySm.copyWith(
+                    color: AppColors.onSurfaceVariant,
+                  ),
                 ),
                 Text(
                   value,
@@ -335,91 +372,35 @@ class _DistanceCard extends StatelessWidget {
   }
 }
 
-// ── Map marker widget ──
-class _MapMarker extends StatelessWidget {
-  final Color color;
-  final IconData icon;
-  final String label;
-
-  const _MapMarker({
-    required this.color,
-    required this.icon,
-    required this.label,
-  });
-
-  @override
-  Widget build(BuildContext context) {
-    return Column(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 36,
-          height: 36,
-          decoration: BoxDecoration(
-            color: color,
-            shape: BoxShape.circle,
-            border: Border.all(color: Colors.white, width: 2),
-            boxShadow: [
-              BoxShadow(
-                color: color.withOpacity(0.4),
-                blurRadius: 6,
-                spreadRadius: 1,
-              ),
-            ],
-          ),
-          child: Icon(icon, color: Colors.white, size: 18),
-        ),
-        const SizedBox(height: 2),
-        Container(
-          padding: const EdgeInsets.symmetric(horizontal: 6, vertical: 2),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(4),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withOpacity(0.1),
-                blurRadius: 4,
-              ),
-            ],
-          ),
-          child: Text(
-            label,
-            style: TextStyle(
-              fontSize: 10,
-              fontWeight: FontWeight.w600,
-              color: color,
-            ),
-          ),
-        ),
-      ],
-    );
-  }
-}
-
-// ── Legend item ──
 class _LegendItem extends StatelessWidget {
   final Color color;
   final String label;
-
   const _LegendItem({required this.color, required this.label});
 
   @override
   Widget build(BuildContext context) {
-    return Row(
-      mainAxisSize: MainAxisSize.min,
-      children: [
-        Container(
-          width: 10,
-          height: 10,
-          decoration: BoxDecoration(color: color, shape: BoxShape.circle),
-        ),
-        const SizedBox(width: 6),
-        Text(
-          label,
-          style:
-              AppTypography.bodySm.copyWith(color: AppColors.onSurfaceVariant),
-        ),
-      ],
+    return Flexible(
+      child: Row(
+        mainAxisSize: MainAxisSize.min,
+        children: [
+          Container(
+            width: 10,
+            height: 10,
+            decoration: BoxDecoration(color: color, shape: BoxShape.circle),
+          ),
+          const SizedBox(width: 6),
+          Flexible(
+            child: Text(
+              label,
+              maxLines: 1,
+              overflow: TextOverflow.ellipsis,
+              style: AppTypography.bodySm.copyWith(
+                color: AppColors.onSurfaceVariant,
+              ),
+            ),
+          ),
+        ],
+      ),
     );
   }
 }

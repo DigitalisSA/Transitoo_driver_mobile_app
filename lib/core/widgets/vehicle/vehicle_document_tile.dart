@@ -1,22 +1,35 @@
 // lib/core/widgets/vehicle/vehicle_document_tile.dart
-// Document tile with icon, title, type and view action.
-
+// Document tile with icon, title, type and view action. FULLY LOCALIZED.
+// Backend sentinels ('Document' / 'Unknown') are translated at DISPLAY
+// time only — the model keeps the raw API values.
 import 'package:flutter/material.dart';
 import 'package:flutter/services.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 
 class VehicleDocumentTile extends StatelessWidget {
   final VehicleDocument document;
-
   const VehicleDocumentTile({super.key, required this.document});
+
+  static String displayTitle(VehicleDocument doc, AppLocalizations l10n) {
+    final t = doc.title.trim();
+    if (t.isEmpty || t == 'Document') return l10n.documentFallback;
+    return t;
+  }
+
+  static String displayType(VehicleDocument doc, AppLocalizations l10n) {
+    final t = doc.type.trim();
+    if (t.isEmpty || t == 'Unknown') return l10n.unknownStatus;
+    return t;
+  }
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final hasUrl = document.hasUrl;
-
     return Container(
       margin: const EdgeInsets.only(bottom: 10),
       padding: const EdgeInsets.all(16),
@@ -50,7 +63,7 @@ class VehicleDocumentTile extends StatelessWidget {
               crossAxisAlignment: CrossAxisAlignment.start,
               children: [
                 Text(
-                  document.title,
+                  displayTitle(document, l10n),
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 15,
                     color: AppColors.onSurface,
@@ -58,7 +71,7 @@ class VehicleDocumentTile extends StatelessWidget {
                 ),
                 const SizedBox(height: 4),
                 Text(
-                  document.type,
+                  displayType(document, l10n),
                   style: AppTypography.bodySm.copyWith(
                     color: AppColors.onSurfaceVariant,
                     fontSize: 12,
@@ -78,7 +91,7 @@ class VehicleDocumentTile extends StatelessWidget {
                   borderRadius: BorderRadius.circular(8),
                 ),
                 child: Text(
-                  'View',
+                  l10n.viewDocument,
                   style: AppTypography.labelLg.copyWith(
                     color: AppColors.fleetGreen,
                     fontSize: 12,
@@ -94,7 +107,7 @@ class VehicleDocumentTile extends StatelessWidget {
                 borderRadius: BorderRadius.circular(8),
               ),
               child: Text(
-                'Unavailable',
+                l10n.unavailableDocument,
                 style: AppTypography.labelMd.copyWith(
                   color: AppColors.outline,
                   fontSize: 12,
@@ -108,7 +121,6 @@ class VehicleDocumentTile extends StatelessWidget {
 
   void _openDocument(BuildContext context) {
     if (document.url == null) return;
-
     showModalBottomSheet(
       context: context,
       isScrollControlled: true,
@@ -120,11 +132,11 @@ class VehicleDocumentTile extends StatelessWidget {
 
 class _DocumentPreviewSheet extends StatelessWidget {
   final VehicleDocument document;
-
   const _DocumentPreviewSheet({required this.document});
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final isImage = document.url!.toLowerCase().endsWith('.jpg') ||
         document.url!.toLowerCase().endsWith('.jpeg') ||
         document.url!.toLowerCase().endsWith('.png');
@@ -148,10 +160,13 @@ class _DocumentPreviewSheet extends StatelessWidget {
               ),
             ),
             const SizedBox(height: 24),
-            Text(document.title, style: AppTypography.headlineMd),
+            Text(
+              VehicleDocumentTile.displayTitle(document, l10n),
+              style: AppTypography.headlineMd,
+            ),
             const SizedBox(height: 4),
             Text(
-              document.type,
+              VehicleDocumentTile.displayType(document, l10n),
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.onSurfaceVariant,
               ),
@@ -183,7 +198,7 @@ class _DocumentPreviewSheet extends StatelessWidget {
                     ),
                     const SizedBox(height: 12),
                     Text(
-                      'Preview not available',
+                      l10n.previewNotAvailable,
                       style: AppTypography.bodySm.copyWith(
                         color: AppColors.onSurfaceVariant,
                       ),
@@ -200,7 +215,7 @@ class _DocumentPreviewSheet extends StatelessWidget {
                       Clipboard.setData(ClipboardData(text: document.url!));
                       Navigator.pop(context);
                       ScaffoldMessenger.of(context).showSnackBar(
-                        const SnackBar(content: Text('URL copied')),
+                        SnackBar(content: Text(l10n.urlCopied)),
                       );
                     },
                     style: OutlinedButton.styleFrom(
@@ -211,7 +226,7 @@ class _DocumentPreviewSheet extends StatelessWidget {
                       ),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    child: const Text('Copy URL'),
+                    child: Text(l10n.copyUrl),
                   ),
                 ),
                 const SizedBox(width: 12),
@@ -226,7 +241,7 @@ class _DocumentPreviewSheet extends StatelessWidget {
                       ),
                       padding: const EdgeInsets.symmetric(vertical: 14),
                     ),
-                    child: const Text('Close'),
+                    child: Text(l10n.close),
                   ),
                 ),
               ],

@@ -1,30 +1,51 @@
 // lib/core/widgets/vehicle/vehicle_specifications_grid.dart
-// Specifications grid: Color, Fuel, Transmission, Generation, Capacity, Description.
-
+// Specifications grid: Color, Fuel, Transmission, Generation, Capacity,
+// Description. FULLY LOCALIZED.
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/theme/app_colors.dart';
 import '../../../core/theme/app_typography.dart';
 
 class VehicleSpecificationsGrid extends StatelessWidget {
   final VehicleModel vehicle;
-
   const VehicleSpecificationsGrid({super.key, required this.vehicle});
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     final specs = [
-      _SpecData(LucideIcons.palette, 'Color', vehicle.couleur ?? 'N/A'),
-      _SpecData(LucideIcons.fuel, 'Fuel', vehicle.carburant ?? 'N/A'),
       _SpecData(
-          LucideIcons.settings, 'Transmission', vehicle.transmission ?? 'N/A'),
+        LucideIcons.palette,
+        l10n.specColor,
+        vehicle.couleur ?? l10n.notAvailable,
+      ),
       _SpecData(
-          LucideIcons.calendar, 'Generation', vehicle.generation ?? 'N/A'),
+        LucideIcons.fuel,
+        l10n.specFuel,
+        vehicle.carburant ?? l10n.notAvailable,
+      ),
       _SpecData(
-          LucideIcons.package, 'Capacity', vehicle.capaciteCharge ?? 'N/A'),
+        LucideIcons.settings,
+        l10n.specTransmission,
+        vehicle.transmission ?? l10n.notAvailable,
+      ),
       _SpecData(
-          LucideIcons.file_text, 'Description', vehicle.description ?? 'N/A'),
+        LucideIcons.calendar,
+        l10n.specGeneration,
+        vehicle.generation ?? l10n.notAvailable,
+      ),
+      _SpecData(
+        LucideIcons.package,
+        l10n.specCapacity,
+        vehicle.capaciteCharge ?? l10n.notAvailable,
+      ),
+      _SpecData(
+        LucideIcons.file_text,
+        l10n.specDescription,
+        vehicle.description ?? l10n.notAvailable,
+      ),
     ];
 
     final crossAxisCount = MediaQuery.of(context).size.width > 600 ? 3 : 2;
@@ -55,7 +76,6 @@ class _VehicleSpecItem extends StatelessWidget {
   final IconData icon;
   final String label;
   final String value;
-
   const _VehicleSpecItem({
     required this.icon,
     required this.label,
@@ -84,6 +104,8 @@ class _VehicleSpecItem extends StatelessWidget {
               color: AppColors.onSurfaceVariant,
               fontSize: 11,
             ),
+            maxLines: 1,
+            overflow: TextOverflow.ellipsis,
           ),
           const SizedBox(height: 2),
           Text(
@@ -105,6 +127,5 @@ class _SpecData {
   final IconData icon;
   final String label;
   final String value;
-
   _SpecData(this.icon, this.label, this.value);
 }

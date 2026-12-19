@@ -1,10 +1,10 @@
 // lib/core/widgets/vehicle/vehicle_hero_card.dart
 // Premium hero card: photo, gradient overlay, brand/model, year, reg, status.
-// FIXED: Uses authenticated image loading with Bearer headers.
-
+// Uses authenticated image loading with Bearer headers. FULLY LOCALIZED.
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../../../core/constants/api_constants.dart';
+import '../../../core/l10n/app_localizations.dart';
 import '../../../core/models/vehicle_model.dart';
 import '../../../core/services/auth_service.dart';
 import '../../../core/theme/app_colors.dart';
@@ -13,7 +13,6 @@ import 'package:http/http.dart' as http;
 
 class VehicleHeroCard extends StatelessWidget {
   final VehicleModel vehicle;
-
   const VehicleHeroCard({super.key, required this.vehicle});
 
   String get _imageUrl {
@@ -24,8 +23,19 @@ class VehicleHeroCard extends StatelessWidget {
     return '${ApiConstants.vehiclebaseUrl}/api/vehicules/photos/$filename';
   }
 
+  /// Localized status badge. Raw backend values (ACTIVE / INACTIVE)
+  /// are translated for display only.
+  String _statusLabel(AppLocalizations l10n) {
+    final s = (vehicle.statut ?? '').trim().toUpperCase();
+    if (s.isEmpty) return l10n.unknownStatus;
+    if (s == 'ACTIVE') return l10n.active.toUpperCase();
+    if (s == 'INACTIVE') return l10n.inactive.toUpperCase();
+    return s;
+  }
+
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return Container(
       height: 280,
       decoration: BoxDecoration(
@@ -40,7 +50,7 @@ class VehicleHeroCard extends StatelessWidget {
           if (_imageUrl.isNotEmpty)
             _AuthenticatedHeroImage(imageUrl: _imageUrl)
           else
-            _buildPlaceholder(),
+            _buildPlaceholder(l10n),
 
           // ── Gradient overlay ──
           Container(
@@ -76,7 +86,7 @@ class VehicleHeroCard extends StatelessWidget {
                     borderRadius: BorderRadius.circular(20),
                   ),
                   child: Text(
-                    vehicle.statut?.toUpperCase() ?? 'UNKNOWN',
+                    _statusLabel(l10n),
                     style: AppTypography.labelMd.copyWith(
                       color: Colors.white,
                       fontWeight: FontWeight.w700,
@@ -86,11 +96,12 @@ class VehicleHeroCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 12),
+
                 // Brand & Model
                 Text(
                   vehicle.displayName.isNotEmpty
                       ? vehicle.displayName
-                      : 'Vehicle',
+                      : l10n.vehicleFallback,
                   style: AppTypography.headlineLg.copyWith(
                     color: Colors.white,
                     fontSize: 24,
@@ -104,12 +115,17 @@ class VehicleHeroCard extends StatelessWidget {
                   ),
                 ),
                 const SizedBox(height: 8),
+
                 // Year & Registration
                 Row(
                   children: [
-                    _buildBadge('${vehicle.annee ?? 'N/A'}'),
+                    _buildBadge(
+                      vehicle.annee?.toString() ?? l10n.notAvailable,
+                    ),
                     const SizedBox(width: 8),
-                    _buildBadge(vehicle.immatriculation ?? 'N/A'),
+                    _buildBadge(
+                      vehicle.immatriculation ?? l10n.notAvailable,
+                    ),
                   ],
                 ),
               ],
@@ -120,7 +136,7 @@ class VehicleHeroCard extends StatelessWidget {
     );
   }
 
-  Widget _buildPlaceholder() {
+  Widget _buildPlaceholder(AppLocalizations l10n) {
     return Container(
       color: AppColors.surfaceContainerLow,
       child: Center(
@@ -134,7 +150,7 @@ class VehicleHeroCard extends StatelessWidget {
             ),
             const SizedBox(height: 12),
             Text(
-              'No Image',
+              l10n.noImage,
               style: AppTypography.bodySm.copyWith(
                 color: AppColors.outline,
               ),
@@ -169,11 +185,11 @@ class VehicleHeroCard extends StatelessWidget {
 // ── Authenticated hero image ──
 class _AuthenticatedHeroImage extends StatefulWidget {
   final String imageUrl;
-
   const _AuthenticatedHeroImage({required this.imageUrl});
 
   @override
-  State<_AuthenticatedHeroImage> createState() => _AuthenticatedHeroImageState();
+  State<_AuthenticatedHeroImage> createState() =>
+      _AuthenticatedHeroImageState();
 }
 
 class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
@@ -185,13 +201,20 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
     _imageFuture = _loadImage();
   }
 
+  @override
+  void didUpdateWidget(covariant _AuthenticatedHeroImage oldWidget) {
+    super.didUpdateWidget(oldWidget);
+    if (oldWidget.imageUrl != widget.imageUrl) {
+      _imageFuture = _loadImage();
+    }
+  }
+
   Future<ImageProvider> _loadImage() async {
     final token = await AuthService.getToken();
     final response = await http.get(
       Uri.parse(widget.imageUrl),
       headers: token != null ? {'Authorization': 'Bearer $token'} : null,
     );
-
     if (response.statusCode == 200) {
       return MemoryImage(response.bodyBytes);
     }
@@ -200,6 +223,7 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return FutureBuilder<ImageProvider>(
       future: _imageFuture,
       builder: (context, snapshot) {
@@ -214,7 +238,6 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
             ),
           );
         }
-
         if (snapshot.hasError || !snapshot.hasData) {
           return Container(
             color: AppColors.surfaceContainerLow,
@@ -229,7 +252,7 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
                   ),
                   const SizedBox(height: 8),
                   Text(
-                    'Could not load image',
+                    l10n.couldNotLoadImage,
                     style: AppTypography.bodySm.copyWith(
                       color: AppColors.outline,
                     ),
@@ -239,7 +262,6 @@ class _AuthenticatedHeroImageState extends State<_AuthenticatedHeroImage> {
             ),
           );
         }
-
         return Image(
           image: snapshot.data!,
           fit: BoxFit.cover,

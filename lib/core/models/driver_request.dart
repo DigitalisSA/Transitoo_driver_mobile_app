@@ -1,5 +1,19 @@
 // lib/core/models/driver_request.dart
+//
+// FIXES (real-address bug):
+//  1. Address parsing now accepts EVERY key shape the backend uses:
+//     pickup_address / pickupAddress / pickup_address_name / nested
+//     pickup{name,address,street,city} — same for dropoff / delivery /
+//     destination. Previously only *_address_name matched, so names
+//     fell back to the literals 'Pickup Location' / 'Drop-off Location'.
+//  2. Missing names now default to NULL (not a placeholder string) so
+//     downstream code knows it must geocode.
+//  3. If an "address" string is actually a coordinate pair, it is used
+//     as a coordinate fallback instead of being displayed as a name.
+//  4. copyWith can now carry RESOLVED address names forward (modal →
+//     ActiveDeliveryScreen) without re-geocoding.
 import 'dart:convert';
+
 import 'package:latlong2/latlong.dart';
 
 class DriverRequest {
@@ -15,13 +29,13 @@ class DriverRequest {
   final LatLng? pickupLocation;
   final LatLng? dropoffLocation;
 
-  // ── NEW: address & package fields ──
   final String? pickupAddressName;
   final String? pickupAddressStreet;
   final String? pickupAddressCity;
   final String? dropoffAddressName;
   final String? dropoffAddressStreet;
   final String? dropoffAddressCity;
+
   final String? packageType;
   final String? packageWeight;
   final String? packageSize;
@@ -59,6 +73,12 @@ class DriverRequest {
     double? distanceKm,
     int? etaMinutes,
     String? clientPrice,
+    String? pickupAddressName,
+    String? pickupAddressStreet,
+    String? pickupAddressCity,
+    String? dropoffAddressName,
+    String? dropoffAddressStreet,
+    String? dropoffAddressCity,
   }) {
     return DriverRequest(
       eventType: eventType,
@@ -72,12 +92,13 @@ class DriverRequest {
       receivedAt: receivedAt,
       pickupLocation: pickupLocation ?? this.pickupLocation,
       dropoffLocation: dropoffLocation ?? this.dropoffLocation,
-      pickupAddressName: pickupAddressName,
-      pickupAddressStreet: pickupAddressStreet,
-      pickupAddressCity: pickupAddressCity,
-      dropoffAddressName: dropoffAddressName,
-      dropoffAddressStreet: dropoffAddressStreet,
-      dropoffAddressCity: dropoffAddressCity,
+      pickupAddressName: pickupAddressName ?? this.pickupAddressName,
+      pickupAddressStreet: pickupAddressStreet ?? this.pickupAddressStreet,
+      pickupAddressCity: pickupAddressCity ?? this.pickupAddressCity,
+      dropoffAddressName: dropoffAddressName ?? this.dropoffAddressName,
+      dropoffAddressStreet:
+          dropoffAddressStreet ?? this.dropoffAddressStreet,
+      dropoffAddressCity: dropoffAddressCity ?? this.dropoffAddressCity,
       packageType: packageType,
       packageWeight: packageWeight,
       packageSize: packageSize,
@@ -88,18 +109,13 @@ class DriverRequest {
 
   factory DriverRequest.fromPayload(Map<String, dynamic> payload) {
     print('[DriverRequest] fromPayload called');
-    
     final metadata = payload['metadata'] as Map<String, dynamic>? ?? {};
-    print('[DriverRequest] metadata keys: ${metadata.keys.toList()}');
-
     final templateVars =
         metadata['templateVariables'] as Map<String, dynamic>? ??
-        payload['templateVariables'] as Map<String, dynamic>? ??
-        {};
-    print('[DriverRequest] templateVars keys: ${templateVars.keys.toList()}');
+            payload['templateVariables'] as Map<String, dynamic>? ??
+            {};
 
-    final String clientName =
-        _pickFirstNotEmpty([
+    final String clientName = _pickFirstNotEmpty([
           templateVars['client_name']?.toString(),
           templateVars['clientName']?.toString(),
           metadata['clientName']?.toString(),
@@ -109,8 +125,7 @@ class DriverRequest {
         ]) ??
         'Unknown';
 
-    final String clientPhone =
-        _pickFirstNotEmpty([
+    final String clientPhone = _pickFirstNotEmpty([
           templateVars['client_phone']?.toString(),
           templateVars['clientPhone']?.toString(),
           metadata['clientPhone']?.toString(),
@@ -120,8 +135,7 @@ class DriverRequest {
         ]) ??
         'N/A';
 
-    final String clientPrice =
-        _pickFirstNotEmpty([
+    final String clientPrice = _pickFirstNotEmpty([
           templateVars['client_price']?.toString(),
           templateVars['clientPrice']?.toString(),
           metadata['clientPrice']?.toString(),
@@ -131,8 +145,7 @@ class DriverRequest {
         ]) ??
         'N/A';
 
-    final String deliveryLocation =
-        _pickFirstNotEmpty([
+    final String deliveryLocation = _pickFirstNotEmpty([
           templateVars['delivery_location']?.toString(),
           templateVars['deliveryLocation']?.toString(),
           metadata['deliveryLocation']?.toString(),
@@ -141,100 +154,130 @@ class DriverRequest {
           payload['delivery_location']?.toString(),
         ]) ??
         'N/A';
-    
-    print('[DriverRequest] deliveryLocation raw: "$deliveryLocation"');
 
-    // ── Parse pickup / dropoff coordinates ──
-    LatLng? pickupLoc =
-        _extractCoordinate(templateVars, 'pickup') ??
+    // ── Coordinates ──
+    LatLng? pickupLoc = _extractCoordinate(templateVars, 'pickup') ??
         _extractCoordinate(metadata, 'pickup') ??
         _extractCoordinate(payload, 'pickup');
-    print('[DriverRequest] pickupLoc from explicit fields: $pickupLoc');
-
-    LatLng? dropoffLoc =
-        _extractCoordinate(templateVars, 'dropoff') ??
+    LatLng? dropoffLoc = _extractCoordinate(templateVars, 'dropoff') ??
         _extractCoordinate(metadata, 'dropoff') ??
         _extractCoordinate(payload, 'dropoff');
-    print('[DriverRequest] dropoffLoc from explicit fields: $dropoffLoc');
 
-    // Fallback: try to parse deliveryLocation as coordinates
     if (pickupLoc == null && dropoffLoc == null) {
-      print('[DriverRequest] No explicit coordinates, trying to parse deliveryLocation string');
       final parsed = _parseLocationString(deliveryLocation);
       pickupLoc = parsed.$1;
       dropoffLoc = parsed.$2;
-      print('[DriverRequest] Parsed from deliveryLocation: pickup=$pickupLoc, dropoff=$dropoffLoc');
     }
 
-    // ── NEW: parse address & package fields ──
-    final String pickupAddressName =
-        _pickFirstNotEmpty([
-          templateVars['pickup_address_name']?.toString(),
-          templateVars['pickupAddressName']?.toString(),
-          metadata['pickupAddressName']?.toString(),
-          metadata['pickup_address_name']?.toString(),
-          payload['pickupAddressName']?.toString(),
-          payload['pickup_address_name']?.toString(),
-        ]) ??
-        'Pickup Location';
+    // ── Nested address objects (if the backend sends them) ──
+    final pickupObj = _nestedMap(templateVars, 'pickup') ??
+        _nestedMap(metadata, 'pickup') ??
+        _nestedMap(payload, 'pickup');
+    final dropoffObj = _nestedMap(templateVars, 'dropoff') ??
+        _nestedMap(metadata, 'dropoff') ??
+        _nestedMap(payload, 'dropoff') ??
+        _nestedMap(templateVars, 'destination') ??
+        _nestedMap(metadata, 'destination') ??
+        _nestedMap(payload, 'destination');
 
-    final String pickupAddressStreet =
-        _pickFirstNotEmpty([
+    // ── Address fields — EVERY key shape the backend uses ──
+    // NULL when unknown (never a placeholder) → the UI geocodes.
+    final String? pickupAddressName = _pickFirstNotEmpty([
+      templateVars['pickup_address_name']?.toString(),
+      templateVars['pickupAddressName']?.toString(),
+      templateVars['pickup_address']?.toString(),
+      templateVars['pickupAddress']?.toString(),
+      metadata['pickupAddressName']?.toString(),
+      metadata['pickup_address_name']?.toString(),
+      metadata['pickup_address']?.toString(),
+      metadata['pickupAddress']?.toString(),
+      payload['pickupAddressName']?.toString(),
+      payload['pickup_address_name']?.toString(),
+      payload['pickup_address']?.toString(),
+      payload['pickupAddress']?.toString(),
+      pickupObj?['name']?.toString(),
+      pickupObj?['address']?.toString(),
+      pickupObj?['formatted_address']?.toString(),
+    ]);
+
+    final String pickupAddressStreet = _pickFirstNotEmpty([
           templateVars['pickup_address_street']?.toString(),
           templateVars['pickupAddressStreet']?.toString(),
+          templateVars['pickup_street']?.toString(),
+          templateVars['pickupStreet']?.toString(),
           metadata['pickupAddressStreet']?.toString(),
           metadata['pickup_address_street']?.toString(),
           payload['pickupAddressStreet']?.toString(),
           payload['pickup_address_street']?.toString(),
+          pickupObj?['street']?.toString(),
         ]) ??
         '';
 
-    final String pickupAddressCity =
-        _pickFirstNotEmpty([
+    final String pickupAddressCity = _pickFirstNotEmpty([
           templateVars['pickup_address_city']?.toString(),
           templateVars['pickupAddressCity']?.toString(),
+          templateVars['pickup_city']?.toString(),
+          templateVars['pickupCity']?.toString(),
           metadata['pickupAddressCity']?.toString(),
           metadata['pickup_address_city']?.toString(),
           payload['pickupAddressCity']?.toString(),
           payload['pickup_address_city']?.toString(),
+          pickupObj?['city']?.toString(),
         ]) ??
         '';
 
-    final String dropoffAddressName =
-        _pickFirstNotEmpty([
-          templateVars['dropoff_address_name']?.toString(),
-          templateVars['dropoffAddressName']?.toString(),
-          metadata['dropoffAddressName']?.toString(),
-          metadata['dropoff_address_name']?.toString(),
-          payload['dropoffAddressName']?.toString(),
-          payload['dropoff_address_name']?.toString(),
-        ]) ??
-        'Drop-off Location';
+    final String? dropoffAddressName = _pickFirstNotEmpty([
+      templateVars['dropoff_address_name']?.toString(),
+      templateVars['dropoffAddressName']?.toString(),
+      templateVars['dropoff_address']?.toString(),
+      templateVars['dropoffAddress']?.toString(),
+      templateVars['delivery_address']?.toString(),
+      templateVars['deliveryAddress']?.toString(),
+      metadata['dropoffAddressName']?.toString(),
+      metadata['dropoff_address_name']?.toString(),
+      metadata['dropoff_address']?.toString(),
+      metadata['dropoffAddress']?.toString(),
+      payload['dropoffAddressName']?.toString(),
+      payload['dropoff_address_name']?.toString(),
+      payload['dropoff_address']?.toString(),
+      payload['dropoffAddress']?.toString(),
+      dropoffObj?['name']?.toString(),
+      dropoffObj?['address']?.toString(),
+      dropoffObj?['formatted_address']?.toString(),
+    ]);
 
-    final String dropoffAddressStreet =
-        _pickFirstNotEmpty([
+    final String dropoffAddressStreet = _pickFirstNotEmpty([
           templateVars['dropoff_address_street']?.toString(),
           templateVars['dropoffAddressStreet']?.toString(),
+          templateVars['dropoff_street']?.toString(),
+          templateVars['dropoffStreet']?.toString(),
           metadata['dropoffAddressStreet']?.toString(),
           metadata['dropoff_address_street']?.toString(),
           payload['dropoffAddressStreet']?.toString(),
           payload['dropoff_address_street']?.toString(),
+          dropoffObj?['street']?.toString(),
         ]) ??
         '';
 
-    final String dropoffAddressCity =
-        _pickFirstNotEmpty([
+    final String dropoffAddressCity = _pickFirstNotEmpty([
           templateVars['dropoff_address_city']?.toString(),
           templateVars['dropoffAddressCity']?.toString(),
+          templateVars['dropoff_city']?.toString(),
+          templateVars['dropoffCity']?.toString(),
           metadata['dropoffAddressCity']?.toString(),
           metadata['dropoff_address_city']?.toString(),
           payload['dropoffAddressCity']?.toString(),
           payload['dropoff_address_city']?.toString(),
+          dropoffObj?['city']?.toString(),
         ]) ??
         '';
 
-    final String packageType =
-        _pickFirstNotEmpty([
+    // ── NEW: an "address" that is really a coordinate pair becomes a
+    // coordinate fallback (it will be geocoded into a real name). ──
+    pickupLoc ??= _coordFromText(pickupAddressName);
+    dropoffLoc ??= _coordFromText(dropoffAddressName);
+
+    final String packageType = _pickFirstNotEmpty([
           templateVars['package_type']?.toString(),
           templateVars['packageType']?.toString(),
           templateVars['serviceType']?.toString(),
@@ -247,8 +290,7 @@ class DriverRequest {
         ]) ??
         'Package';
 
-    final String packageWeight =
-        _pickFirstNotEmpty([
+    final String packageWeight = _pickFirstNotEmpty([
           templateVars['package_weight']?.toString(),
           templateVars['packageWeight']?.toString(),
           metadata['packageWeight']?.toString(),
@@ -258,8 +300,7 @@ class DriverRequest {
         ]) ??
         '';
 
-    final String packageSize =
-        _pickFirstNotEmpty([
+    final String packageSize = _pickFirstNotEmpty([
           templateVars['package_size']?.toString(),
           templateVars['packageSize']?.toString(),
           metadata['packageSize']?.toString(),
@@ -288,20 +329,17 @@ class DriverRequest {
     );
 
     return DriverRequest(
-      eventType:
-          payload['type']?.toString() ??
+      eventType: payload['type']?.toString() ??
           payload['eventType']?.toString() ??
           'client_new_request',
-      requestId:
-          metadata['requestId']?.toString() ??
+      requestId: metadata['requestId']?.toString() ??
           payload['requestId']?.toString() ??
           'unknown',
       clientName: clientName,
       clientPhone: clientPhone,
       clientPrice: clientPrice,
       deliveryLocation: deliveryLocation,
-      serviceType:
-          metadata['serviceType']?.toString() ??
+      serviceType: metadata['serviceType']?.toString() ??
           payload['serviceType']?.toString(),
       city: metadata['city']?.toString() ?? payload['city']?.toString(),
       receivedAt: DateTime.now(),
@@ -336,7 +374,7 @@ class DriverRequest {
     );
   }
 
-    /// Parses a raw API order JSON (e.g. from OrderService.getOrders)
+  /// Parses a raw API order JSON (e.g. from OrderService.getOrders).
   factory DriverRequest.fromJson(Map<String, dynamic> json) {
     final pickupLat = _toDouble(
       json['pickupLat'] ?? json['pickup_lat'] ?? json['pickupLatitude'],
@@ -357,15 +395,43 @@ class DriverRequest {
           json['dropoff_lon'],
     );
 
+    final pickupObj = _nestedMap(json, 'pickup');
+    final dropoffObj =
+        _nestedMap(json, 'dropoff') ?? _nestedMap(json, 'destination');
+
+    final String? pickupName = _pickFirstNotEmpty([
+      json['pickupAddressName']?.toString(),
+      json['pickup_address_name']?.toString(),
+      json['pickupAddress']?.toString(),
+      json['pickup_address']?.toString(),
+      pickupObj?['name']?.toString(),
+      pickupObj?['address']?.toString(),
+      pickupObj?['formatted_address']?.toString(),
+    ]);
+    final String? dropoffName = _pickFirstNotEmpty([
+      json['dropoffAddressName']?.toString(),
+      json['dropoff_address_name']?.toString(),
+      json['dropoffAddress']?.toString(),
+      json['dropoff_address']?.toString(),
+      json['delivery_address']?.toString(),
+      dropoffObj?['name']?.toString(),
+      dropoffObj?['address']?.toString(),
+      dropoffObj?['formatted_address']?.toString(),
+    ]);
+
+    final LatLng? pickupLoc = (pickupLat != null && pickupLng != null)
+        ? LatLng(pickupLat, pickupLng)
+        : (_extractCoordinate(json, 'pickup') ?? _coordFromText(pickupName));
+    final LatLng? dropoffLoc = (dropoffLat != null && dropoffLng != null)
+        ? LatLng(dropoffLat, dropoffLng)
+        : (_extractCoordinate(json, 'dropoff') ?? _coordFromText(dropoffName));
+
     return DriverRequest(
-      eventType:
-          json['eventType']?.toString() ??
+      eventType: json['eventType']?.toString() ??
           json['type']?.toString() ??
           'client_new_request',
       requestId:
-          json['id']?.toString() ??
-          json['requestId']?.toString() ??
-          'unknown',
+          json['id']?.toString() ?? json['requestId']?.toString() ?? 'unknown',
       clientName: _pickFirstNotEmpty([
             json['clientName']?.toString(),
             json['client_name']?.toString(),
@@ -400,46 +466,34 @@ class DriverRequest {
       city: json['city']?.toString(),
       receivedAt:
           DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
-          DateTime.now(),
-      pickupLocation:
-          (pickupLat != null && pickupLng != null)
-              ? LatLng(pickupLat, pickupLng)
-              : null,
-      dropoffLocation:
-          (dropoffLat != null && dropoffLng != null)
-              ? LatLng(dropoffLat, dropoffLng)
-              : null,
-      pickupAddressName: _pickFirstNotEmpty([
-        json['pickupAddressName']?.toString(),
-        json['pickup_address_name']?.toString(),
-        json['pickupAddress']?.toString(),
-        json['pickup_address']?.toString(),
-      ]),
+              DateTime.now(),
+      pickupLocation: pickupLoc,
+      dropoffLocation: dropoffLoc,
+      pickupAddressName: pickupName,
       pickupAddressStreet: _pickFirstNotEmpty([
         json['pickupAddressStreet']?.toString(),
         json['pickup_address_street']?.toString(),
         json['pickupStreet']?.toString(),
+        pickupObj?['street']?.toString(),
       ]),
       pickupAddressCity: _pickFirstNotEmpty([
         json['pickupAddressCity']?.toString(),
         json['pickup_address_city']?.toString(),
         json['pickupCity']?.toString(),
+        pickupObj?['city']?.toString(),
       ]),
-      dropoffAddressName: _pickFirstNotEmpty([
-        json['dropoffAddressName']?.toString(),
-        json['dropoff_address_name']?.toString(),
-        json['dropoffAddress']?.toString(),
-        json['dropoff_address']?.toString(),
-      ]),
+      dropoffAddressName: dropoffName,
       dropoffAddressStreet: _pickFirstNotEmpty([
         json['dropoffAddressStreet']?.toString(),
         json['dropoff_address_street']?.toString(),
         json['dropoffStreet']?.toString(),
+        dropoffObj?['street']?.toString(),
       ]),
       dropoffAddressCity: _pickFirstNotEmpty([
         json['dropoffAddressCity']?.toString(),
         json['dropoff_address_city']?.toString(),
         json['dropoffCity']?.toString(),
+        dropoffObj?['city']?.toString(),
       ]),
       packageType: _pickFirstNotEmpty([
         json['packageType']?.toString(),
@@ -470,6 +524,9 @@ class DriverRequest {
     );
   }
 
+  // ═══════════════════════════════════════════════════════════
+  // HELPERS
+  // ═══════════════════════════════════════════════════════════
   static String? _pickFirstNotEmpty(List<String?> candidates) {
     for (final c in candidates) {
       if (c != null && c.isNotEmpty && c != 'null' && c != 'string') {
@@ -479,7 +536,31 @@ class DriverRequest {
     return null;
   }
 
-  /// Try to extract a LatLng from a map using various key patterns for a prefix
+  static Map<String, dynamic>? _nestedMap(
+    Map<String, dynamic> map,
+    String key,
+  ) {
+    final v = map[key];
+    return v is Map<String, dynamic> ? v : null;
+  }
+
+  /// Silent, validated "lat,lng" text → LatLng (null when not a pair).
+  static LatLng? _coordFromText(String? text) {
+    if (text == null) return null;
+    final t = text.trim();
+    if (t.isEmpty || t.contains('->') || t.contains('|') || !t.contains(',')) {
+      return null;
+    }
+    final parts = t.split(',');
+    if (parts.length != 2) return null;
+    final lat = double.tryParse(parts[0].trim());
+    final lng = double.tryParse(parts[1].trim());
+    if (lat == null || lng == null) return null;
+    if (lat == 0 && lng == 0) return null;
+    if (lat < -90 || lat > 90 || lng < -180 || lng > 180) return null;
+    return LatLng(lat, lng);
+  }
+
   static LatLng? _extractCoordinate(Map<String, dynamic> map, String prefix) {
     final lat = _toDouble(
       map['${prefix}_lat'] ??
@@ -497,107 +578,64 @@ class DriverRequest {
     );
     if (lat != null && lng != null) return LatLng(lat, lng);
 
-    // Try nested object: { "pickup": { "lat": ..., "lng": ... } }
     final obj = map[prefix];
     if (obj is Map) {
       final oLat = _toDouble(obj['lat'] ?? obj['latitude']);
       final oLng = _toDouble(obj['lng'] ?? obj['longitude'] ?? obj['lon']);
       if (oLat != null && oLng != null) return LatLng(oLat, oLng);
     }
-
     return null;
   }
 
-  /// Try to parse a location string that may contain one or two coordinate pairs.
+  /// Parses 'lat,lng -> lat,lng', 'lat,lng|lat,lng', JSON, etc.
   static (LatLng?, LatLng?) _parseLocationString(String? loc) {
-    print('[_parseLocationString] Input: "$loc"');
-    
     if (loc == null || loc.isEmpty || loc == 'null' || loc == 'string') {
-      print('[_parseLocationString] Invalid input, returning nulls');
       return (null, null);
     }
-
-    // Try JSON
     try {
       final dynamic json = jsonDecode(loc);
       if (json is Map<String, dynamic>) {
-        final p = _extractCoordinate(json, 'pickup') ?? _extractCoordinate(json, 'origin');
-        final d = _extractCoordinate(json, 'dropoff') ?? _extractCoordinate(json, 'destination');
-        if (p != null || d != null) {
-          print('[_parseLocationString] Parsed from JSON: pickup=$p, dropoff=$d');
-          return (p, d);
-        }
+        final p = _extractCoordinate(json, 'pickup') ??
+            _extractCoordinate(json, 'origin');
+        final d = _extractCoordinate(json, 'dropoff') ??
+            _extractCoordinate(json, 'destination');
+        if (p != null || d != null) return (p, d);
       }
     } catch (_) {}
 
-    // ═══════════════════════════════════════════════════════════
-    // Handle "lat,lng -> lat,lng" format (your actual payload format!)
-    // Example: "3.86661, 11.538 -> 3.89707, 11.5038"
-    // ═══════════════════════════════════════════════════════════
     if (loc.contains('->')) {
-      print('[_parseLocationString] Found "->" delimiter');
       final parts = loc.split('->');
-      print('[_parseLocationString] Split into ${parts.length} parts');
       if (parts.length == 2) {
-        final part0 = parts[0].trim();
-        final part1 = parts[1].trim();
-        print('[_parseLocationString] Part 0: "$part0"');
-        print('[_parseLocationString] Part 1: "$part1"');
-        
-        final pickup = _tryParseLatLng(part0);
-        final dropoff = _tryParseLatLng(part1);
-        print('[_parseLocationString] Parsed pickup: $pickup');
-        print('[_parseLocationString] Parsed dropoff: $dropoff');
-        
-        if (pickup != null || dropoff != null) {
-          print('[_parseLocationString] Returning: pickup=$pickup, dropoff=$dropoff');
-          return (pickup, dropoff);
-        }
+        final pickup = _tryParseLatLng(parts[0].trim());
+        final dropoff = _tryParseLatLng(parts[1].trim());
+        if (pickup != null || dropoff != null) return (pickup, dropoff);
       }
     }
-
-    // Try "lat,lng|lat,lng"
     if (loc.contains('|')) {
-      print('[_parseLocationString] Found "|" delimiter');
       final parts = loc.split('|');
       if (parts.length == 2) {
-        return (_tryParseLatLng(parts[0].trim()), _tryParseLatLng(parts[1].trim()));
+        return (
+          _tryParseLatLng(parts[0].trim()),
+          _tryParseLatLng(parts[1].trim()),
+        );
       }
     }
-
-    // Try "lat,lng,lat,lng"
-    final nums = loc.split(',').map((s) => double.tryParse(s.trim())).toList();
-    print('[_parseLocationString] Trying comma split: $nums');
+    final nums =
+        loc.split(',').map((s) => double.tryParse(s.trim())).toList();
     if (nums.length == 4 && nums.every((n) => n != null)) {
-      print('[_parseLocationString] Parsed 4 numbers as lat,lng,lat,lng');
       return (LatLng(nums[0]!, nums[1]!), LatLng(nums[2]!, nums[3]!));
     }
-
-    // Try single "lat,lng"
     if (nums.length == 2 && nums.every((n) => n != null)) {
-      print('[_parseLocationString] Parsed 2 numbers as single lat,lng');
       return (LatLng(nums[0]!, nums[1]!), null);
     }
-
-    print('[_parseLocationString] No format matched, returning nulls');
     return (null, null);
   }
 
   static LatLng? _tryParseLatLng(String s) {
-    print('[_tryParseLatLng] Input: "$s"');
-    final parts = s.split(',').map((p) {
-      final trimmed = p.trim();
-      final parsed = double.tryParse(trimmed);
-      print('[_tryParseLatLng] Part "$trimmed" -> $parsed');
-      return parsed;
-    }).toList();
-    
+    final parts = s.split(',').map((p) => double.tryParse(p.trim())).toList();
     if (parts.length == 2 && parts[0] != null && parts[1] != null) {
-      final result = LatLng(parts[0]!, parts[1]!);
-      print('[_tryParseLatLng] Success: $result');
-      return result;
+      return LatLng(parts[0]!, parts[1]!);
     }
-    print('[_tryParseLatLng] Failed: need 2 valid numbers, got ${parts.length}');
     return null;
   }
 
@@ -618,29 +656,29 @@ class DriverRequest {
   }
 
   Map<String, dynamic> toJson() => {
-    'eventType': eventType,
-    'requestId': requestId,
-    'clientName': clientName,
-    'clientPhone': clientPhone,
-    'clientPrice': clientPrice,
-    'deliveryLocation': deliveryLocation,
-    'serviceType': serviceType,
-    'city': city,
-    'receivedAt': receivedAt?.toIso8601String(),
-    'pickupLat': pickupLocation?.latitude,
-    'pickupLng': pickupLocation?.longitude,
-    'dropoffLat': dropoffLocation?.latitude,
-    'dropoffLng': dropoffLocation?.longitude,
-    'pickupAddressName': pickupAddressName,
-    'pickupAddressStreet': pickupAddressStreet,
-    'pickupAddressCity': pickupAddressCity,
-    'dropoffAddressName': dropoffAddressName,
-    'dropoffAddressStreet': dropoffAddressStreet,
-    'dropoffAddressCity': dropoffAddressCity,
-    'packageType': packageType,
-    'packageWeight': packageWeight,
-    'packageSize': packageSize,
-    'distanceKm': distanceKm,
-    'etaMinutes': etaMinutes,
-  };
+        'eventType': eventType,
+        'requestId': requestId,
+        'clientName': clientName,
+        'clientPhone': clientPhone,
+        'clientPrice': clientPrice,
+        'deliveryLocation': deliveryLocation,
+        'serviceType': serviceType,
+        'city': city,
+        'receivedAt': receivedAt?.toIso8601String(),
+        'pickupLat': pickupLocation?.latitude,
+        'pickupLng': pickupLocation?.longitude,
+        'dropoffLat': dropoffLocation?.latitude,
+        'dropoffLng': dropoffLocation?.longitude,
+        'pickupAddressName': pickupAddressName,
+        'pickupAddressStreet': pickupAddressStreet,
+        'pickupAddressCity': pickupAddressCity,
+        'dropoffAddressName': dropoffAddressName,
+        'dropoffAddressStreet': dropoffAddressStreet,
+        'dropoffAddressCity': dropoffAddressCity,
+        'packageType': packageType,
+        'packageWeight': packageWeight,
+        'packageSize': packageSize,
+        'distanceKm': distanceKm,
+        'etaMinutes': etaMinutes,
+      };
 }

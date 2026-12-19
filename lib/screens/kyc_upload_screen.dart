@@ -10,6 +10,7 @@ import '../core/services/user_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import '../core/widgets/custom_button.dart';
+import '../core/services/kyc_cache_service.dart';
 import 'home_screen.dart';
 
 class KycUploadScreen extends StatefulWidget {
@@ -243,7 +244,7 @@ class _KycUploadScreenState extends State<KycUploadScreen> {
     if (result['success'] == true) {
       print('[KYC_UPLOAD_SCREEN] Upload successful');
       _showSnackBar(loc.documentsSubmitted, isError: false);
-
+      await KycCacheService.invalidate(_driverId!); // status changed → drop cache
       Navigator.of(context).pushReplacement(
         MaterialPageRoute(builder: (_) => const HomeScreen()),
       );

@@ -34,7 +34,6 @@ class _LoginScreenState extends State<LoginScreen> {
 
   Future<void> _handleSignIn() async {
     if (!_formKey.currentState!.validate()) return;
-
     setState(() => _isLoading = true);
 
     final result = await AuthService.login(
@@ -86,7 +85,6 @@ class _LoginScreenState extends State<LoginScreen> {
     final bool isRetryable = _isRetryableError(errorType);
 
     ScaffoldMessenger.of(context).hideCurrentSnackBar();
-
     ScaffoldMessenger.of(context).showSnackBar(
       SnackBar(
         content: Text(message),
@@ -94,7 +92,8 @@ class _LoginScreenState extends State<LoginScreen> {
         behavior: SnackBarBehavior.floating,
         shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(8)),
         // Give the user more time to read and act when retry is offered.
-        duration: isRetryable ? const Duration(seconds: 6) : const Duration(seconds: 4),
+        duration:
+            isRetryable ? const Duration(seconds: 6) : const Duration(seconds: 4),
         action: isRetryable
             ? SnackBarAction(
                 label: loc.retry,
@@ -114,7 +113,7 @@ class _LoginScreenState extends State<LoginScreen> {
   }
 
   /// Resolves the best possible user-facing message.
-  /// Priority: known category copy → sanitized backend message → generic fallback.
+  /// Priority: known category copy → translated backend message → generic fallback.
   String _resolveErrorMessage(Map<String, dynamic> result) {
     final loc = AppLocalizations.of(context);
     final errorType = result['errorType'] as String?;
@@ -131,7 +130,15 @@ class _LoginScreenState extends State<LoginScreen> {
       case AuthService.errorTooManyAttempts:
         return loc.errorTooManyAttempts;
       case AuthService.errorAccountLocked:
-        return result['message'] as String? ?? loc.errorAccountLocked;
+        // Role gate ("Access denied… drivers only") or a real lock.
+        // backendMessage() translates the known role-gate sentence;
+        // anything else falls back to the localized locked-account copy.
+        final msg = result['message'] as String?;
+        if (msg != null && msg.isNotEmpty) {
+          final translated = loc.backendMessage(msg);
+          if (translated != msg || msg.length <= 300) return translated;
+        }
+        return loc.errorAccountLocked;
       default:
         final backendMsg = result['message'] as String?;
         if (backendMsg != null && backendMsg.isNotEmpty) {
@@ -143,7 +150,7 @@ class _LoginScreenState extends State<LoginScreen> {
               backendMsg.length > 300) {
             return loc.errorGeneric;
           }
-          return backendMsg;
+          return loc.backendMessage(backendMsg);
         }
         return loc.errorGeneric;
     }
@@ -152,7 +159,6 @@ class _LoginScreenState extends State<LoginScreen> {
   @override
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context);
-
     return Scaffold(
       backgroundColor: AppColors.surfaceContainerLowest,
       body: SafeArea(

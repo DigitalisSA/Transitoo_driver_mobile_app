@@ -21,8 +21,10 @@ import '../core/services/auth_service.dart';
 import '../core/services/user_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
+import '../core/services/kyc_cache_service.dart';
 import '../core/widgets/main_layout.dart';
 import 'login_screen.dart';
+import 'wallet_screen.dart';
 
 class ProfileScreen extends StatefulWidget {
   const ProfileScreen({super.key});
@@ -99,7 +101,8 @@ class _ProfileScreenState extends State<ProfileScreen>
     final phone = await UserService.getPhone();
     final user = await UserService.getUser();
     final token = await AuthService.getToken();
-    final roleName = (await UserService.getRoleName() ?? 'DRIVER').toUpperCase();
+    final roleName =
+        (await UserService.getRoleName() ?? 'DRIVER').toUpperCase();
 
     if (!mounted) return;
 
@@ -122,83 +125,76 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   // ─────────────────────────────────────────────────────
-  // KYC status check — role-based
-  // DRIVER_FREELANCE → TIAM
-  // DRIVER           → TPS
+  // KYC status — CACHE FIRST (role-based)
+  // APPROVED cached 24 h, PENDING/NOT_SUBMITTED 2 min.
+  // forceRefresh=true bypasses the cache (after KYC screens).
   // ─────────────────────────────────────────────────────
-
-  Future<void> _checkKycStatus() async {
+  Future<void> _checkKycStatus({bool forceRefresh = false}) async {
     if (_driverId == null || _authToken == null) return;
-
     final isFreelance = _role == 'DRIVER_FREELANCE';
-    print(
-      '[ProfileScreen] Checking KYC status via ${isFreelance ? "TIAM" : "TPS"} '
-      'for role: $_role',
-    );
 
+    // 1) Fresh cache → zero network this visit.
+    if (!forceRefresh) {
+      final cached = await KycCacheService.read(_driverId!, _role);
+      if (!mounted) return;
+      if (cached != null) {
+        setState(() {
+          _kycStatus = cached.status;
+          _kycIncomplete = cached.status != 'APPROVED';
+        });
+        print('[ProfileScreen] KYC from cache: ${cached.status}');
+        return;
+      }
+    }
+
+    // 2) Network (role-based) — cache only CONFIRMED results.
+    print(
+      '[ProfileScreen] KYC network check via '
+      '${isFreelance ? "TIAM" : "TPS"}',
+    );
     try {
       if (isFreelance) {
-        // ── DRIVER_FREELANCE: TIAM only ──
         final result = await KycService.checkDriverApplicationKyc(
           driverId: _driverId!,
           token: _authToken!,
         );
-
         if (!mounted) return;
-
         if (result['success'] == true) {
           final complete = result['complete'] == true;
           final identityComplete = result['identityComplete'] == true;
           final submitted = result['submitted'] == true;
-
-          String kycStatus;
-          if (complete && identityComplete) {
-            kycStatus = 'APPROVED';
-          } else if (submitted) {
-            kycStatus = 'PENDING';
-          } else {
-            kycStatus = 'NOT_SUBMITTED';
-          }
-
-          print(
-            '[ProfileScreen] TIAM KYC → complete=$complete, '
-            'identity_complete=$identityComplete, submitted=$submitted '
-            '→ status=$kycStatus',
-          );
-
+          final kycStatus =
+              (complete && identityComplete)
+                  ? 'APPROVED'
+                  : submitted
+                  ? 'PENDING'
+                  : 'NOT_SUBMITTED';
           setState(() {
             _kycStatus = kycStatus;
             _kycIncomplete = kycStatus != 'APPROVED';
           });
+          await KycCacheService.write(_driverId!, _role, kycStatus);
         } else {
-          print('[ProfileScreen] TIAM KYC check failed: ${result['message']}');
-          if (mounted) {
-            setState(() {
-              _kycStatus = 'PENDING';
-              _kycIncomplete = true;
-            });
-          }
+          setState(() {
+            _kycStatus = 'PENDING';
+            _kycIncomplete = true;
+          });
         }
       } else {
-        // ── DRIVER: TPS only ──
         final result = await KycService.getDriverKycStatus(
           driverId: _driverId!,
           token: _authToken!,
         );
-
-        print(
-          '[ProfileScreen] TPS KYC status result: ${result['kycStatus']}, '
-          'hasDocs=${result['hasDocuments']}',
-        );
-
         if (!mounted) return;
-
-        final kycStatus = result['kycStatus'] as String? ?? 'PENDING';
-
+        final kycStatus =
+            (result['kycStatus'] as String? ?? 'PENDING').toUpperCase();
         setState(() {
           _kycStatus = kycStatus;
           _kycIncomplete = kycStatus != 'APPROVED';
         });
+        if (result['success'] == true) {
+          await KycCacheService.write(_driverId!, _role, kycStatus);
+        }
       }
     } catch (e) {
       print('[ProfileScreen] KYC status check error: $e');
@@ -211,85 +207,96 @@ class _ProfileScreenState extends State<ProfileScreen>
     }
   }
 
-  /// Navigate to KYC screen based on document status (role-based)
+  /// Navigate to KYC screen — cache-first routing, force refresh after.
   Future<void> _handleKycTap() async {
     final loc = AppLocalizations.of(context);
-    print('[ProfileScreen] KYC tile tapped | role: $_role');
-
     if (_driverId == null || _authToken == null) {
       _showErrorSnackBar(loc.authRequired);
       return;
     }
-
     setState(() => _kycChecking = true);
-
     final isFreelance = _role == 'DRIVER_FREELANCE';
 
     try {
-      if (isFreelance) {
-        // ── DRIVER_FREELANCE: TIAM only ──
+      // 1) Fresh cache → route WITHOUT any network call.
+      final cached = await KycCacheService.read(_driverId!, _role);
+      if (!mounted) return;
+
+      if (cached != null) {
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder:
+                (_) =>
+                    cached.status == 'APPROVED'
+                        ? KycStatusScreen(
+                          driverId: _driverId!,
+                          token: _authToken!,
+                        )
+                        : const KycUploadScreen(),
+          ),
+        );
+      } else if (isFreelance) {
+        // 2) TIAM check (unchanged logic) + cache write.
         final result = await KycService.checkDriverApplicationKyc(
           driverId: _driverId!,
           token: _authToken!,
         );
-
         if (!mounted) return;
-
         if (result['success'] == true) {
           final complete = result['complete'] == true;
           final identityComplete = result['identityComplete'] == true;
-          final hasDocuments = complete && identityComplete;
-
-          if (hasDocuments) {
-            print('[ProfileScreen] TIAM: KYC complete — showing status screen');
-            await Navigator.of(context).push(
-              MaterialPageRoute(
-                builder: (_) => KycStatusScreen(
-                  driverId: _driverId!,
-                  token: _authToken!,
-                ),
-              ),
-            );
-          } else {
-            print('[ProfileScreen] TIAM: KYC incomplete — showing upload screen');
-            await Navigator.of(context).push(
-              MaterialPageRoute(builder: (_) => const KycUploadScreen()),
-            );
-          }
-        } else {
-          // TIAM failed → safest path is upload
-          print('[ProfileScreen] TIAM check failed on tap — showing upload');
+          final submitted = result['submitted'] == true;
+          final kycStatus =
+              (complete && identityComplete)
+                  ? 'APPROVED'
+                  : submitted
+                  ? 'PENDING'
+                  : 'NOT_SUBMITTED';
+          await KycCacheService.write(_driverId!, _role, kycStatus);
           await Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+            MaterialPageRoute(
+              builder:
+                  (_) =>
+                      kycStatus == 'APPROVED'
+                          ? KycStatusScreen(
+                            driverId: _driverId!,
+                            token: _authToken!,
+                          )
+                          : const KycUploadScreen(),
+            ),
           );
+        } else {
+          await Navigator.of(
+            context,
+          ).push(MaterialPageRoute(builder: (_) => const KycUploadScreen()));
         }
       } else {
-        // ── DRIVER: TPS only ──
+        // 3) TPS check (unchanged logic) + cache write.
         final result = await KycService.getDriverKycStatus(
           driverId: _driverId!,
           token: _authToken!,
         );
-
         if (!mounted) return;
-
-        final hasDocuments = result['hasDocuments'] == true;
-
-        if (hasDocuments) {
-          print('[ProfileScreen] TPS: Driver has KYC docs — showing status screen');
-          await Navigator.of(context).push(
-            MaterialPageRoute(
-              builder: (_) => KycStatusScreen(
-                driverId: _driverId!,
-                token: _authToken!,
-              ),
-            ),
-          );
-        } else {
-          print('[ProfileScreen] TPS: Driver has no KYC docs — showing upload screen');
-          await Navigator.of(context).push(
-            MaterialPageRoute(builder: (_) => const KycUploadScreen()),
+        if (result['success'] == true) {
+          await KycCacheService.write(
+            _driverId!,
+            _role,
+            (result['kycStatus'] as String? ?? 'PENDING').toUpperCase(),
           );
         }
+        final hasDocuments = result['hasDocuments'] == true;
+        await Navigator.of(context).push(
+          MaterialPageRoute(
+            builder:
+                (_) =>
+                    hasDocuments
+                        ? KycStatusScreen(
+                          driverId: _driverId!,
+                          token: _authToken!,
+                        )
+                        : const KycUploadScreen(),
+          ),
+        );
       }
     } catch (e) {
       print('[ProfileScreen] KYC check error on tap: $e');
@@ -299,36 +306,38 @@ class _ProfileScreenState extends State<ProfileScreen>
       if (mounted) setState(() => _kycChecking = false);
     }
 
-    // Recheck KYC status when user returns for glow effect
-    _checkKycStatus();
+    // Documents may have been submitted → force a fresh check.
+    _checkKycStatus(forceRefresh: true);
   }
 
   @override
   void dispose() {
     _animationController.dispose();
     _kycGlowController.dispose();
-    LanguageService.instance.localeNotifier
-        .removeListener(_onLanguageChanged);
+    LanguageService.instance.localeNotifier.removeListener(_onLanguageChanged);
     print('[ProfileScreen] Disposed');
     super.dispose();
   }
 
   // ── Handle bottom nav navigation ──
   void _handleNavTap(BuildContext context, int index, String routeName) {
-    if (index == 2) return;
-
+    if (routeName == '/profile') return;
     print('[ProfileScreen] Navigating to: $routeName');
-
     switch (routeName) {
       case '/home':
         Navigator.of(context).pushReplacement(
           MaterialPageRoute(builder: (_) => const HomeScreen()),
         );
         break;
+      case '/wallet':
+        Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const WalletScreen()));
+        break;
       case '/vehicle':
-        Navigator.of(context).push(
-          MaterialPageRoute(builder: (_) => const VehicleScreen()),
-        );
+        Navigator.of(
+          context,
+        ).push(MaterialPageRoute(builder: (_) => const VehicleScreen()));
         break;
     }
   }
@@ -365,36 +374,42 @@ class _ProfileScreenState extends State<ProfileScreen>
 
     final confirmed = await showDialog<bool>(
       context: context,
-      builder: (context) => AlertDialog(
-        shape: RoundedRectangleBorder(borderRadius: BorderRadius.circular(16)),
-        title: Text(
-          loc.signOutConfirmTitle,
-          style: AppTypography.headlineMd.copyWith(fontSize: 20),
-        ),
-        content: Text(
-          loc.signOutConfirmMessage,
-          style: AppTypography.bodyMd,
-        ),
-        actions: [
-          TextButton(
-            onPressed: () => Navigator.of(context).pop(false),
-            child: Text(
-              loc.cancel,
-              style: AppTypography.labelLg.copyWith(color: AppColors.outline),
+      builder:
+          (context) => AlertDialog(
+            shape: RoundedRectangleBorder(
+              borderRadius: BorderRadius.circular(16),
             ),
-          ),
-          ElevatedButton(
-            onPressed: () => Navigator.of(context).pop(true),
-            style: ElevatedButton.styleFrom(
-              backgroundColor: AppColors.error,
-              foregroundColor: Colors.white,
-              shape: RoundedRectangleBorder(
-                  borderRadius: BorderRadius.circular(8)),
+            title: Text(
+              loc.signOutConfirmTitle,
+              style: AppTypography.headlineMd.copyWith(fontSize: 20),
             ),
-            child: Text(loc.signOut),
+            content: Text(
+              loc.signOutConfirmMessage,
+              style: AppTypography.bodyMd,
+            ),
+            actions: [
+              TextButton(
+                onPressed: () => Navigator.of(context).pop(false),
+                child: Text(
+                  loc.cancel,
+                  style: AppTypography.labelLg.copyWith(
+                    color: AppColors.outline,
+                  ),
+                ),
+              ),
+              ElevatedButton(
+                onPressed: () => Navigator.of(context).pop(true),
+                style: ElevatedButton.styleFrom(
+                  backgroundColor: AppColors.error,
+                  foregroundColor: Colors.white,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                ),
+                child: Text(loc.signOut),
+              ),
+            ],
           ),
-        ],
-      ),
     );
 
     if (confirmed == true) {
@@ -411,37 +426,43 @@ class _ProfileScreenState extends State<ProfileScreen>
   @override
   Widget build(BuildContext context) {
     return MainLayout(
-      currentNavIndex: 2,
+      currentRouteName: '/profile', // <-- UPDATED
+      roleName: _role,
       backgroundColor: AppColors.background,
       onNavTap: (index, routeName) => _handleNavTap(context, index, routeName),
-      body: _isLoading
-          ? const Center(
-              child: CircularProgressIndicator(color: AppColors.deepNavy),
-            )
-          : SafeArea(
-              child: FadeTransition(
-                opacity: _fadeAnimation,
-                child: SingleChildScrollView(
-                  padding: const EdgeInsets.fromLTRB(
-                      16, 0, 16, kNavBarTotalOverlayHeight),
-                  child: Column(
-                    children: [
-                      const SizedBox(height: 16),
-                      _buildProfileHeader(),
-                      const SizedBox(height: 24),
-                      _buildAccountSection(),
-                      const SizedBox(height: 16),
-                      _buildPreferencesSection(),
-                      const SizedBox(height: 16),
-                      _buildSupportSection(),
-                      const SizedBox(height: 24),
-                      _buildLogoutButton(),
-                      const SizedBox(height: 32),
-                    ],
+      body:
+          _isLoading
+              ? const Center(
+                child: CircularProgressIndicator(color: AppColors.deepNavy),
+              )
+              : SafeArea(
+                child: FadeTransition(
+                  opacity: _fadeAnimation,
+                  child: SingleChildScrollView(
+                    padding: const EdgeInsets.fromLTRB(
+                      16,
+                      0,
+                      16,
+                      kNavBarTotalOverlayHeight,
+                    ),
+                    child: Column(
+                      children: [
+                        const SizedBox(height: 16),
+                        _buildProfileHeader(),
+                        const SizedBox(height: 24),
+                        _buildAccountSection(),
+                        const SizedBox(height: 16),
+                        _buildPreferencesSection(),
+                        const SizedBox(height: 16),
+                        _buildSupportSection(),
+                        const SizedBox(height: 24),
+                        _buildLogoutButton(),
+                        const SizedBox(height: 32),
+                      ],
+                    ),
                   ),
                 ),
               ),
-            ),
     );
   }
 
@@ -456,9 +477,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.outlineVariant.withOpacity(0.3),
-        ),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
       ),
       child: Column(
         children: [
@@ -470,10 +489,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
                   color: AppColors.surfaceContainerHigh,
-                  border: Border.all(
-                    color: AppColors.fleetGreen,
-                    width: 3,
-                  ),
+                  border: Border.all(color: AppColors.fleetGreen, width: 3),
                   image: const DecorationImage(
                     image: AssetImage('assets/images/default_avatar.webp'),
                     fit: BoxFit.cover,
@@ -510,8 +526,10 @@ class _ProfileScreenState extends State<ProfileScreen>
             mainAxisAlignment: MainAxisAlignment.center,
             children: [
               Container(
-                padding:
-                    const EdgeInsets.symmetric(horizontal: 12, vertical: 4),
+                padding: const EdgeInsets.symmetric(
+                  horizontal: 12,
+                  vertical: 4,
+                ),
                 decoration: BoxDecoration(
                   color: AppColors.fleetGreen.withOpacity(0.12),
                   borderRadius: BorderRadius.circular(20),
@@ -530,9 +548,10 @@ class _ProfileScreenState extends State<ProfileScreen>
                 height: 8,
                 decoration: BoxDecoration(
                   shape: BoxShape.circle,
-                  color: _status == 'active'
-                      ? AppColors.fleetGreen
-                      : AppColors.error,
+                  color:
+                      _status == 'active'
+                          ? AppColors.fleetGreen
+                          : AppColors.error,
                 ),
               ),
               const SizedBox(width: 6),
@@ -547,9 +566,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           const SizedBox(height: 12),
           Text(
             loc.memberSince(_memberSince),
-            style: AppTypography.bodySm.copyWith(
-              color: AppColors.outline,
-            ),
+            style: AppTypography.bodySm.copyWith(color: AppColors.outline),
           ),
         ],
       ),
@@ -607,13 +624,15 @@ class _ProfileScreenState extends State<ProfileScreen>
     final Color finalStatusColor =
         isApproved ? AppColors.fleetGreen : statusColor;
 
-    final String statusText = isApproved
-        ? loc.kycVerified
-        : (isNotSubmitted ? loc.kycNotSubmitted : loc.kycUnderReview);
+    final String statusText =
+        isApproved
+            ? loc.kycVerified
+            : (isNotSubmitted ? loc.kycNotSubmitted : loc.kycUnderReview);
 
-    final String badgeText = isApproved
-        ? loc.kycDone
-        : (isNotSubmitted ? loc.kycAction : loc.kycPending);
+    final String badgeText =
+        isApproved
+            ? loc.kycDone
+            : (isNotSubmitted ? loc.kycAction : loc.kycPending);
 
     return AnimatedBuilder(
       animation: _kycGlowAnimation,
@@ -622,17 +641,18 @@ class _ProfileScreenState extends State<ProfileScreen>
           margin: const EdgeInsets.symmetric(horizontal: 8, vertical: 4),
           decoration: BoxDecoration(
             borderRadius: BorderRadius.circular(12),
-            boxShadow: _kycIncomplete
-                ? [
-                    BoxShadow(
-                      color: AppColors.navOrange.withOpacity(
-                        0.08 + 0.14 * _kycGlowAnimation.value,
+            boxShadow:
+                _kycIncomplete
+                    ? [
+                      BoxShadow(
+                        color: AppColors.navOrange.withOpacity(
+                          0.08 + 0.14 * _kycGlowAnimation.value,
+                        ),
+                        blurRadius: 6 + 10 * _kycGlowAnimation.value,
+                        spreadRadius: 1 + 3 * _kycGlowAnimation.value,
                       ),
-                      blurRadius: 6 + 10 * _kycGlowAnimation.value,
-                      spreadRadius: 1 + 3 * _kycGlowAnimation.value,
-                    ),
-                  ]
-                : [],
+                    ]
+                    : [],
           ),
           child: child,
         );
@@ -651,35 +671,39 @@ class _ProfileScreenState extends State<ProfileScreen>
                   height: 40,
                   decoration: BoxDecoration(
                     shape: BoxShape.circle,
-                    color: _kycIncomplete
-                        ? AppColors.navOrange.withOpacity(0.12)
-                        : AppColors.deepNavy.withOpacity(0.1),
-                    border: _kycIncomplete
-                        ? Border.all(
-                            color: AppColors.navOrange.withOpacity(0.4),
-                            width: 1.5,
-                          )
-                        : null,
+                    color:
+                        _kycIncomplete
+                            ? AppColors.navOrange.withOpacity(0.12)
+                            : AppColors.deepNavy.withOpacity(0.1),
+                    border:
+                        _kycIncomplete
+                            ? Border.all(
+                              color: AppColors.navOrange.withOpacity(0.4),
+                              width: 1.5,
+                            )
+                            : null,
                   ),
-                  child: _kycChecking
-                      ? const SizedBox(
-                          width: 18,
-                          height: 18,
-                          child: Padding(
-                            padding: EdgeInsets.all(10),
-                            child: CircularProgressIndicator(
-                              strokeWidth: 2,
-                              color: AppColors.navOrange,
+                  child:
+                      _kycChecking
+                          ? const SizedBox(
+                            width: 18,
+                            height: 18,
+                            child: Padding(
+                              padding: EdgeInsets.all(10),
+                              child: CircularProgressIndicator(
+                                strokeWidth: 2,
+                                color: AppColors.navOrange,
+                              ),
                             ),
+                          )
+                          : Icon(
+                            LucideIcons.shield,
+                            color:
+                                _kycIncomplete
+                                    ? AppColors.navOrange
+                                    : AppColors.deepNavy,
+                            size: 20,
                           ),
-                        )
-                      : Icon(
-                          LucideIcons.shield,
-                          color: _kycIncomplete
-                              ? AppColors.navOrange
-                              : AppColors.deepNavy,
-                          size: 20,
-                        ),
                 ),
                 const SizedBox(width: 14),
                 Expanded(
@@ -697,21 +721,25 @@ class _ProfileScreenState extends State<ProfileScreen>
                       Text(
                         statusText,
                         style: AppTypography.bodySm.copyWith(
-                          color: _kycIncomplete
-                              ? AppColors.navOrange
-                              : AppColors.onSurfaceVariant,
+                          color:
+                              _kycIncomplete
+                                  ? AppColors.navOrange
+                                  : AppColors.onSurfaceVariant,
                           fontSize: 12,
-                          fontWeight: _kycIncomplete
-                              ? FontWeight.w600
-                              : FontWeight.w400,
+                          fontWeight:
+                              _kycIncomplete
+                                  ? FontWeight.w600
+                                  : FontWeight.w400,
                         ),
                       ),
                     ],
                   ),
                 ),
                 Container(
-                  padding:
-                      const EdgeInsets.symmetric(horizontal: 8, vertical: 2),
+                  padding: const EdgeInsets.symmetric(
+                    horizontal: 8,
+                    vertical: 2,
+                  ),
                   decoration: BoxDecoration(
                     color: finalStatusColor.withOpacity(0.12),
                     borderRadius: BorderRadius.circular(12),
@@ -728,9 +756,8 @@ class _ProfileScreenState extends State<ProfileScreen>
                 const SizedBox(width: 8),
                 Icon(
                   LucideIcons.chevron_right,
-                  color: _kycIncomplete
-                      ? AppColors.navOrange
-                      : AppColors.outline,
+                  color:
+                      _kycIncomplete ? AppColors.navOrange : AppColors.outline,
                   size: 20,
                 ),
               ],
@@ -776,9 +803,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           padding: const EdgeInsets.fromLTRB(24, 16, 24, 32),
           decoration: BoxDecoration(
             color: AppColors.surfaceContainerLowest,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(24),
-            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -841,14 +866,16 @@ class _ProfileScreenState extends State<ProfileScreen>
         duration: const Duration(milliseconds: 200),
         padding: const EdgeInsets.symmetric(horizontal: 16, vertical: 14),
         decoration: BoxDecoration(
-          color: isSelected
-              ? AppColors.fleetGreen.withOpacity(0.08)
-              : AppColors.surfaceContainerLow,
+          color:
+              isSelected
+                  ? AppColors.fleetGreen.withOpacity(0.08)
+                  : AppColors.surfaceContainerLow,
           borderRadius: BorderRadius.circular(14),
           border: Border.all(
-            color: isSelected
-                ? AppColors.fleetGreen.withOpacity(0.4)
-                : AppColors.outlineVariant.withOpacity(0.3),
+            color:
+                isSelected
+                    ? AppColors.fleetGreen.withOpacity(0.4)
+                    : AppColors.outlineVariant.withOpacity(0.3),
             width: isSelected ? 1.5 : 1,
           ),
         ),
@@ -859,18 +886,20 @@ class _ProfileScreenState extends State<ProfileScreen>
               height: 40,
               decoration: BoxDecoration(
                 shape: BoxShape.circle,
-                color: isSelected
-                    ? AppColors.fleetGreen.withOpacity(0.12)
-                    : AppColors.surfaceContainerHigh,
+                color:
+                    isSelected
+                        ? AppColors.fleetGreen.withOpacity(0.12)
+                        : AppColors.surfaceContainerHigh,
               ),
               child: Center(
                 child: Text(
                   code == 'fr' ? 'FR' : 'EN',
                   style: AppTypography.labelLg.copyWith(
                     fontSize: 13,
-                    color: isSelected
-                        ? AppColors.fleetGreen
-                        : AppColors.onSurfaceVariant,
+                    color:
+                        isSelected
+                            ? AppColors.fleetGreen
+                            : AppColors.onSurfaceVariant,
                     fontWeight: FontWeight.w700,
                   ),
                 ),
@@ -920,7 +949,9 @@ class _ProfileScreenState extends State<ProfileScreen>
   }
 
   Future<void> _selectLanguage(
-      BuildContext bottomSheetContext, String code) async {
+    BuildContext bottomSheetContext,
+    String code,
+  ) async {
     Navigator.of(bottomSheetContext).pop();
 
     await LanguageService.instance.setLanguage(code);
@@ -1018,9 +1049,7 @@ class _ProfileScreenState extends State<ProfileScreen>
       decoration: BoxDecoration(
         color: AppColors.surfaceContainerLowest,
         borderRadius: BorderRadius.circular(16),
-        border: Border.all(
-          color: AppColors.outlineVariant.withOpacity(0.3),
-        ),
+        border: Border.all(color: AppColors.outlineVariant.withOpacity(0.3)),
       ),
       child: Column(
         crossAxisAlignment: CrossAxisAlignment.start,
@@ -1122,9 +1151,7 @@ class _ProfileScreenState extends State<ProfileScreen>
           ),
           decoration: BoxDecoration(
             color: AppColors.surfaceContainerLowest,
-            borderRadius: const BorderRadius.vertical(
-              top: Radius.circular(24),
-            ),
+            borderRadius: const BorderRadius.vertical(top: Radius.circular(24)),
           ),
           child: Column(
             mainAxisSize: MainAxisSize.min,
@@ -1141,10 +1168,7 @@ class _ProfileScreenState extends State<ProfileScreen>
                 ),
               ),
               const SizedBox(height: 24),
-              Text(
-                loc.editProfile,
-                style: AppTypography.headlineLgMobile,
-              ),
+              Text(loc.editProfile, style: AppTypography.headlineLgMobile),
               const SizedBox(height: 4),
               Text(
                 loc.editProfileSubtitle,
@@ -1153,15 +1177,9 @@ class _ProfileScreenState extends State<ProfileScreen>
                 ),
               ),
               const SizedBox(height: 24),
-              Text(
-                loc.firstNameLabel(_firstName),
-                style: AppTypography.bodyMd,
-              ),
+              Text(loc.firstNameLabel(_firstName), style: AppTypography.bodyMd),
               const SizedBox(height: 12),
-              Text(
-                loc.lastNameLabel(_lastName),
-                style: AppTypography.bodyMd,
-              ),
+              Text(loc.lastNameLabel(_lastName), style: AppTypography.bodyMd),
               const SizedBox(height: 24),
               SizedBox(
                 width: double.infinity,

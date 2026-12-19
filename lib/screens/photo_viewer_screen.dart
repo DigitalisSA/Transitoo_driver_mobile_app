@@ -1,9 +1,9 @@
 // lib/screens/photo_viewer_screen.dart
 // Fullscreen photo viewer with swipe + pinch-to-zoom.
-// FIXED: Loads images with Authorization headers.
-
+// Loads images with Authorization headers. FULLY LOCALIZED.
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
+import '../core/l10n/app_localizations.dart';
 import '../core/services/auth_service.dart';
 import '../core/theme/app_colors.dart';
 import 'package:http/http.dart' as http;
@@ -62,7 +62,6 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
               );
             },
           ),
-
           // Top bar
           SafeArea(
             child: Padding(
@@ -116,7 +115,6 @@ class _PhotoViewerScreenState extends State<PhotoViewerScreen> {
 // ── Authenticated viewer image ──
 class _AuthenticatedViewerImage extends StatefulWidget {
   final String imageUrl;
-
   const _AuthenticatedViewerImage({required this.imageUrl});
 
   @override
@@ -124,7 +122,8 @@ class _AuthenticatedViewerImage extends StatefulWidget {
       _AuthenticatedViewerImageState();
 }
 
-class _AuthenticatedViewerImageState extends State<_AuthenticatedViewerImage> {
+class _AuthenticatedViewerImageState
+    extends State<_AuthenticatedViewerImage> {
   late Future<ImageProvider> _imageFuture;
 
   @override
@@ -147,7 +146,6 @@ class _AuthenticatedViewerImageState extends State<_AuthenticatedViewerImage> {
       Uri.parse(widget.imageUrl),
       headers: token != null ? {'Authorization': 'Bearer $token'} : null,
     );
-
     if (response.statusCode == 200) {
       return MemoryImage(response.bodyBytes);
     }
@@ -156,6 +154,7 @@ class _AuthenticatedViewerImageState extends State<_AuthenticatedViewerImage> {
 
   @override
   Widget build(BuildContext context) {
+    final l10n = AppLocalizations.of(context);
     return FutureBuilder<ImageProvider>(
       future: _imageFuture,
       builder: (context, snapshot) {
@@ -164,27 +163,28 @@ class _AuthenticatedViewerImageState extends State<_AuthenticatedViewerImage> {
             child: CircularProgressIndicator(color: Colors.white),
           );
         }
-
         if (snapshot.hasError || !snapshot.hasData) {
-          return const Center(
+          return Center(
             child: Column(
               mainAxisSize: MainAxisSize.min,
               children: [
-                Icon(
+                const Icon(
                   LucideIcons.image_off,
                   color: Colors.white54,
                   size: 48,
                 ),
-                SizedBox(height: 12),
+                const SizedBox(height: 12),
                 Text(
-                  'Could not load image',
-                  style: TextStyle(color: Colors.white54, fontSize: 14),
+                  l10n.couldNotLoadImage,
+                  style: const TextStyle(
+                    color: Colors.white54,
+                    fontSize: 14,
+                  ),
                 ),
               ],
             ),
           );
         }
-
         return Image(
           image: snapshot.data!,
           fit: BoxFit.contain,

@@ -2,7 +2,9 @@
 // Vehicle API service. Fetches the driver's assigned vehicle by ID.
 // FIX: Cache is scoped to driver_id so switching accounts never shows
 //      another driver's vehicle. Cache is validated against current driver.
-
+// NEW: Assignment check is ALSO cached — including the NEGATIVE result
+//      ("no vehicle assigned"), so unassigned drivers don't hit TDS on
+//      every screen visit. TTL: assigned 3 min, unassigned 60 s.
 import 'dart:convert';
 import 'package:http/http.dart' as http;
 import 'package:shared_preferences/shared_preferences.dart';
@@ -10,19 +12,37 @@ import '../constants/api_constants.dart';
 import '../models/vehicle_model.dart';
 import 'auth_service.dart';
 
+/// Result of the assignment check. [fromCache] tells the caller whether
+/// the backend was actually contacted.
+class AssignmentStatus {
+  final bool hasVehicle;
+  final int? vehiculeId;
+  final bool fromCache;
+  const AssignmentStatus({
+    required this.hasVehicle,
+    this.vehiculeId,
+    required this.fromCache,
+  });
+}
+
 class VehicleService {
   VehicleService._();
 
   static const String _vehicleCacheKey = 'cached_vehicle_json';
   static const String _vehicleCacheTimeKey = 'cached_vehicle_time';
-  // ── FIX: store which driver the cache belongs to ──
   static const String _vehicleCacheDriverKey = 'cached_vehicle_driver_id';
 
-  // ═══════════════════════════════════════════════════════════
-  // Cache helpers
-  // ═══════════════════════════════════════════════════════════
+  // ── NEW: assignment cache keys (per driver) ──
+  static const String _assignHasPrefix = 'assign_cache_has_';
+  static const String _assignVidPrefix = 'assign_cache_vid_';
+  static const String _assignTimePrefix = 'assign_cache_time_';
 
-  /// Cache raw JSON from /api/vehicules/{id}, tagged with [driverId].
+  static const Duration assignPositiveMaxAge = Duration(minutes: 3);
+  static const Duration assignNegativeMaxAge = Duration(seconds: 60);
+
+  // ═══════════════════════════════════════════════════════════
+  // Vehicle cache helpers (unchanged)
+  // ═══════════════════════════════════════════════════════════
   static Future<void> _cacheVehicleJson(
     String jsonString, {
     required String driverId,
@@ -37,14 +57,11 @@ class VehicleService {
     print('[VehicleService] Vehicle cached for driver=$driverId');
   }
 
-  /// Load cached vehicle ONLY if it belongs to [driverId].
-  /// Returns null if missing, corrupt, or owned by a different driver.
   static Future<VehicleModel?> getCachedVehicle({String? driverId}) async {
     final prefs = await SharedPreferences.getInstance();
     final json = prefs.getString(_vehicleCacheKey);
     if (json == null || json.isEmpty) return null;
 
-    // ── FIX: reject cache from another driver ──
     final cachedDriverId = prefs.getString(_vehicleCacheDriverKey);
     if (driverId != null &&
         driverId.isNotEmpty &&
@@ -57,7 +74,6 @@ class VehicleService {
       await clearVehicleCache();
       return null;
     }
-
     try {
       final model = VehicleModel.fromJson(jsonDecode(json));
       print(
@@ -71,7 +87,6 @@ class VehicleService {
     }
   }
 
-  /// How old is the cache?
   static Future<Duration?> getCacheAge() async {
     final prefs = await SharedPreferences.getInstance();
     final timestamp = prefs.getInt(_vehicleCacheTimeKey);
@@ -81,53 +96,122 @@ class VehicleService {
     );
   }
 
-  /// Clear cache (logout, unassignment, driver switch).
+  /// Clears VEHICLE data only. The assignment cache is separate on purpose:
+  /// the "no vehicle assigned" result must survive this call.
   static Future<void> clearVehicleCache() async {
     final prefs = await SharedPreferences.getInstance();
     await prefs.remove(_vehicleCacheKey);
     await prefs.remove(_vehicleCacheTimeKey);
     await prefs.remove(_vehicleCacheDriverKey);
-    print('[VehicleService] Cache cleared');
+    print('[VehicleService] Vehicle cache cleared');
   }
 
   // ═══════════════════════════════════════════════════════════
-  // API calls
+  // NEW: cached assignment check
   // ═══════════════════════════════════════════════════════════
+  /// Cache-first assignment check.
+  /// - Fresh cache hit → returned WITHOUT any network call.
+  /// - [forceRefresh] → always hits TDS (used by the home-screen ping
+  ///   and pull-to-refresh).
+  /// - Network failure → falls back to ANY cached entry (even stale).
+  /// - Returns null ONLY when the backend is unreachable AND nothing
+  ///   was ever cached → callers must show a connection error, NOT
+  ///   "no vehicle assigned".
+  static Future<AssignmentStatus?> checkAssignment(
+    String driverId, {
+    bool forceRefresh = false,
+  }) async {
+    final prefs = await SharedPreferences.getInstance();
 
+    if (!forceRefresh) {
+      final cached = _readAssignment(prefs, driverId);
+      if (cached != null) {
+        print(
+          '[VehicleService] Assignment cache hit: '
+          'has=${cached.hasVehicle} vid=${cached.vehiculeId}',
+        );
+        return cached;
+      }
+    }
+
+    final result = await getDriverAssignments(driverId);
+    if (result['success'] != true) {
+      print('[VehicleService] Assignment check failed — stale fallback');
+      return _readAssignment(prefs, driverId, ignoreTtl: true);
+    }
+
+    final body = result['data'];
+    int? vid;
+    if (body is Map<String, dynamic>) {
+      vid = extractVehiculeId(body);
+    }
+    final has = vid != null;
+
+    await prefs.setBool('$_assignHasPrefix$driverId', has);
+    if (has) {
+      await prefs.setInt('$_assignVidPrefix$driverId', vid!);
+    } else {
+      await prefs.remove('$_assignVidPrefix$driverId');
+    }
+    await prefs.setInt(
+      '$_assignTimePrefix$driverId',
+      DateTime.now().millisecondsSinceEpoch,
+    );
+    print('[VehicleService] Assignment cached: has=$has vid=$vid');
+    return AssignmentStatus(hasVehicle: has, vehiculeId: vid, fromCache: false);
+  }
+
+  static AssignmentStatus? _readAssignment(
+    SharedPreferences prefs,
+    String driverId, {
+    bool ignoreTtl = false,
+  }) {
+    final has = prefs.getBool('$_assignHasPrefix$driverId');
+    final ts = prefs.getInt('$_assignTimePrefix$driverId');
+    if (has == null || ts == null) return null;
+
+    final age = DateTime.now().difference(
+      DateTime.fromMillisecondsSinceEpoch(ts),
+    );
+    final maxAge = has ? assignPositiveMaxAge : assignNegativeMaxAge;
+    if (!ignoreTtl && age > maxAge) return null;
+
+    final vid = has ? prefs.getInt('$_assignVidPrefix$driverId') : null;
+    if (has && vid == null) return null;
+    return AssignmentStatus(hasVehicle: has, vehiculeId: vid, fromCache: true);
+  }
+
+  static Future<void> invalidateAssignmentCache(String driverId) async {
+    final prefs = await SharedPreferences.getInstance();
+    await prefs.remove('$_assignHasPrefix$driverId');
+    await prefs.remove('$_assignVidPrefix$driverId');
+    await prefs.remove('$_assignTimePrefix$driverId');
+    print('[VehicleService] Assignment cache invalidated for $driverId');
+  }
+
+  // ═══════════════════════════════════════════════════════════
+  // API calls (unchanged)
+  // ═══════════════════════════════════════════════════════════
   /// GET /api/drivers/assignments?profile_id={driverId}
-  ///
-  /// Supports both shapes:
-  ///  A) { success, type: "ACTIVE_ASSIGNMENT", data: { vehicule_id, ... } }
-  ///  B) { success, data: [ { vehicule_id, is_active, ... }, ... ] }
   static Future<Map<String, dynamic>> getDriverAssignments(
     String driverId,
   ) async {
     final token = await AuthService.getToken();
     final uri = Uri.parse(ApiConstants.driverAssignmentsEndpoint(driverId));
-
     print('[VehicleService] GET assignments profile_id=$driverId');
-    print('[VehicleService] URL: $uri');
-
     try {
-      final response = await http
-          .get(
-            uri,
-            headers: {
-              'accept': 'application/json',
-              if (token != null) 'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(ApiConstants.requestTimeout);
-
+      final response = await http.get(
+        uri,
+        headers: {
+          'accept': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+      ).timeout(ApiConstants.requestTimeout);
       print('[VehicleService] Assignments status: ${response.statusCode}');
-      print('[VehicleService] Assignments body: ${response.body}');
-
       final body = response.body.isNotEmpty ? jsonDecode(response.body) : {};
-
       if (response.statusCode == 200) {
         return {'success': true, 'data': body};
       }
-
       return {
         'success': false,
         'message': body is Map<String, dynamic>
@@ -151,7 +235,6 @@ class VehicleService {
       if (id is String) return int.tryParse(id);
       if (id is num) return id.toInt();
     }
-
     // Shape B: data is a list of assignments — pick first active
     final raw = body['data'];
     if (raw is List && raw.isNotEmpty) {
@@ -167,7 +250,6 @@ class VehicleService {
         if (id is num) return id.toInt();
       }
     }
-
     // Shape C: data is a single map without type
     if (raw is Map<String, dynamic>) {
       final id = raw['vehicule_id'] ?? raw['vehicle_id'];
@@ -175,49 +257,32 @@ class VehicleService {
       if (id is String) return int.tryParse(id);
       if (id is num) return id.toInt();
     }
-
     return null;
   }
 
   /// GET /api/vehicules/{vehicleId}
-  /// [driverId] is required so the cache is tagged correctly.
   static Future<Map<String, dynamic>> getVehicleById(
     int vehicleId, {
     required String driverId,
   }) async {
     final token = await AuthService.getToken();
     final uri = Uri.parse(ApiConstants.vehicleEndpoint(vehicleId.toString()));
-
     print('[VehicleService] GET vehicle id=$vehicleId for driver=$driverId');
-    print('[VehicleService] URL: $uri');
-
     try {
-      final response = await http
-          .get(
-            uri,
-            headers: {
-              'accept': 'application/json',
-              if (token != null) 'Authorization': 'Bearer $token',
-            },
-          )
-          .timeout(ApiConstants.requestTimeout);
-
+      final response = await http.get(
+        uri,
+        headers: {
+          'accept': 'application/json',
+          if (token != null) 'Authorization': 'Bearer $token',
+        },
+      ).timeout(ApiConstants.requestTimeout);
       print('[VehicleService] Vehicle status: ${response.statusCode}');
-
       final body = response.body.isNotEmpty ? jsonDecode(response.body) : {};
-
       if (response.statusCode == 200) {
-        // Cache tagged with this driver
         await _cacheVehicleJson(response.body, driverId: driverId);
         final vehicle = VehicleModel.fromJson(body);
-        print(
-          '[VehicleService] Loaded vehicle id=${vehicle.id} '
-          'name=${vehicle.displayName} plate=${vehicle.immatriculation}',
-        );
         return {'success': true, 'data': vehicle};
       }
-
-      print('[VehicleService] Vehicle error body: ${response.body}');
       return {
         'success': false,
         'message': body is Map<String, dynamic>
