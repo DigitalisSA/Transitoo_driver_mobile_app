@@ -13,6 +13,7 @@ import 'package:flutter/material.dart';
 import 'package:latlong2/latlong.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../models/driver_request.dart';
+import '../services/active_delivery_store.dart';
 import '../services/auth_service.dart';
 import '../services/navigation_service.dart';
 import '../services/order_service.dart';
@@ -25,7 +26,7 @@ import '../utils/currency_formatter.dart';
 import 'custom_button.dart';
 import 'dart:async';
 import '../services/notification_service.dart';
-import 'package:driver_app/screens/wallet_screen.dart';
+import 'package:driver_app/screens/top_up_to_accept_screen.dart';
 import '../services/points_gate_service.dart';
 import '../services/request_queue_manager.dart';
 import 'points_gate_modal.dart';
@@ -581,24 +582,24 @@ class _RequestAlertModalState extends State<RequestAlertModal> {
         RequestQueueManager.instance.removeRequest(widget.request.requestId);
         RequestManager.instance.dismiss();
         setState(() => _isAccepting = false);
-
-        // ★ FIX: synchronous, self-only close BEFORE pushing the wallet.
-        // maybePop() is async — the push would land first, maybePop would
-        // bail, and this dialog (with its barrier) would stay on the stack.
+        // ★ Synchronous, self-only close BEFORE pushing (barrier fix).
         final gateRoute = ModalRoute.of(context);
         if (gateRoute != null && gateRoute.isCurrent) {
           Navigator.of(context).pop();
         }
-
         if (action == PointsGateAction.topUpWallet) {
-          NotificationService.instance.allowRequestAgain(
-            widget.request.requestId,
-          );
+          // Dynamic resume flow — see MultiRequestAlertModal (Edit H).
           final navContext = NavigationService.currentContext;
           if (navContext != null) {
-            Navigator.of(
-              navContext,
-            ).push(MaterialPageRoute(builder: (_) => const WalletScreen()));
+            Navigator.of(navContext).push(
+              MaterialPageRoute(
+                builder:
+                    (_) => TopUpToAcceptScreen(
+                      request: widget.request,
+                      gate: gate,
+                    ),
+              ),
+            );
           }
         }
         return;
@@ -664,6 +665,8 @@ class _RequestAlertModalState extends State<RequestAlertModal> {
           pickupAddressName: resolved.pickup,
           dropoffAddressName: resolved.dropoff,
         );
+
+        await ActiveDeliveryStore.save(driverId: driverId, request: enrichedRequest);
 
         await widget.onAccept(enrichedRequest);
         RequestManager.instance.dismiss();

@@ -205,6 +205,46 @@ class AppLocalizations {
       _t('points_rate_info').replaceAll('{rate}', rate);
   String get muteAlertSound => _t('mute_alert_sound');
   String get unmuteAlertSound => _t('unmute_alert_sound');
+    // ═══════════════════════════════════════════════════════
+  // TOP UP & ACCEPT (dynamic resume flow)
+  // ═══════════════════════════════════════════════════════
+  String get topUpToAcceptTitle => _t('top_up_to_accept_title');
+  String get topUpToAcceptSubtitle => _t('top_up_to_accept_subtitle');
+  String get amountNeededLabel => _t('amount_needed_label');
+  String get pointsMissingLabel => _t('points_missing_label');
+  String get orderStillAvailable => _t('order_still_available');
+  String get orderAvailabilityChecking => _t('order_availability_checking');
+  String get orderAvailabilityUnknown => _t('order_availability_unknown');
+  String get payAndAccept => _t('pay_and_accept');
+  String get contactingPayment => _t('contacting_payment');
+  String get stepPaymentSent => _t('step_payment_sent');
+  String get stepWaitingPayment => _t('step_waiting_payment');
+  String get stepVerifyingBalance => _t('step_verifying_balance');
+  String get stepCheckingOrder => _t('step_checking_order');
+  String get stepAccepting => _t('step_accepting');
+  String get stepOpeningDelivery => _t('step_opening_delivery');
+  String get enterPinHint => _t('enter_pin_hint');
+  String get ivePaidCheckNow => _t('ive_paid_check_now');
+  String get paymentConfirmed => _t('payment_confirmed');
+  String get orderTakenDuringTopupTitle => _t('order_taken_during_topup_title');
+  String get orderTakenDuringTopupMessage => _t('order_taken_during_topup_message');
+  String get orderCancelledDuringTopupTitle => _t('order_cancelled_during_topup_title');
+  String get orderCancelledDuringTopupMessage => _t('order_cancelled_during_topup_message');
+  String get orderNotFoundMessage => _t('order_not_found_message');
+  String get pointsSafeInWallet => _t('points_safe_in_wallet');
+  String get notChargedNote => _t('not_charged_note');
+  String get paymentNotConfirmedTitle => _t('payment_not_confirmed_title');
+  String get paymentNotConfirmedMessage => _t('payment_not_confirmed_message');
+  String get checkAgain => _t('check_again');
+  String get openMyWallet => _t('open_my_wallet');
+  String get pointsGateTopupHint => _t('points_gate_topup_hint');
+  String amountBelowNeeded(String amount) =>
+      _t('amount_below_needed').replaceAll('{amount}', amount);
+  String get verifyRequestFailedTitle => _t('verify_request_failed_title');
+  String get verifyRequestFailedMessage => _t('verify_request_failed_message');
+  String get balanceNotUpdatedHint => _t('balance_not_updated_hint');
+  String paymentWindowLeft(String time) =>
+      _t('payment_window_left').replaceAll('{time}', time);
 
   // ═══════════════════════════════════════════════════════
   // WALLET ONBOARDING / WALLET SCREEN / DEPOSIT
@@ -760,6 +800,58 @@ class AppLocalizations {
       'points_rate_info': 'Rate: 1 point = {rate} FCFA',
       'mute_alert_sound': 'Mute alert sound',
       'unmute_alert_sound': 'Unmute alert sound',
+            // Top up & accept (dynamic resume flow)
+      'top_up_to_accept_title': 'Top Up & Accept',
+      'top_up_to_accept_subtitle':
+          'Add the exact points needed for this request. '
+          'We will accept it automatically if it is still available.',
+      'amount_needed_label': 'Amount needed',
+      'points_missing_label': 'Missing',
+      'order_still_available': 'Request still available',
+      'order_availability_checking': 'Checking availability…',
+      'order_availability_unknown':
+          'Availability unknown — check your connection',
+      'pay_and_accept': 'Pay & Accept Request',
+      'contacting_payment': 'Sending payment request…',
+      'step_payment_sent': 'Payment request sent',
+      'step_waiting_payment': 'Waiting for your Mobile Money confirmation',
+      'step_verifying_balance': 'Verifying your points balance',
+      'step_checking_order': 'Checking the request is still available',
+      'step_accepting': 'Accepting the request',
+      'step_opening_delivery': 'Request accepted — opening delivery',
+      'enter_pin_hint':
+          'Enter your Mobile Money PIN on your phone to confirm the payment.',
+      'ive_paid_check_now': "I've paid — check now",
+      'payment_confirmed': 'Payment confirmed',
+      'order_taken_during_topup_title': 'Request already taken',
+      'order_taken_during_topup_message':
+          'Another driver accepted this request while you were topping up. '
+          'Your points are safe in your wallet for the next request.',
+      'order_cancelled_during_topup_title': 'Request cancelled',
+      'order_cancelled_during_topup_message':
+          'The client cancelled this request. '
+          'Any points you added remain in your wallet.',
+      'order_not_found_message': 'This request no longer exists.',
+      'points_safe_in_wallet': 'Your points are safe in your wallet.',
+      'not_charged_note': 'You were not charged.',
+      'payment_not_confirmed_title': 'Payment not confirmed yet',
+      'payment_not_confirmed_message':
+          'We could not confirm your payment yet. If you entered your PIN, '
+          'tap "Check again". No money is ever lost — deposits are '
+          'reconciled automatically.',
+      'check_again': 'Check again',
+      'open_my_wallet': 'Open my wallet',
+      'points_gate_topup_hint':
+          'This request stays visible to other drivers while you top up. '
+          'It will be accepted automatically if still available.',
+      'amount_below_needed': 'The amount must be at least {amount}',
+      'verify_request_failed_title': 'Could not verify',
+      'verify_request_failed_message':
+          'Could not verify the request. Check your connection and retry.',
+      'balance_not_updated_hint':
+          'Balance not updated yet. If you completed the payment, '
+          'wait a few seconds and check again.',
+      'payment_window_left': 'Time left: {time}',
       // User-friendly errors
       'error_no_connection':
           'No internet connection. Please check your network and try again.',
@@ -1301,6 +1393,65 @@ class AppLocalizations {
       'points_rate_info': 'Taux : 1 point = {rate} FCFA',
       'mute_alert_sound': 'Couper le son d\'alerte',
       'unmute_alert_sound': 'Activer le son d\'alerte',
+            // Top up & accept (flux de reprise dynamique)
+      'top_up_to_accept_title': 'Recharger et accepter',
+      'top_up_to_accept_subtitle':
+          'Ajoutez exactement les points requis pour cette demande. '
+          'Nous l\'accepterons automatiquement si elle est toujours disponible.',
+      'amount_needed_label': 'Montant requis',
+      'points_missing_label': 'Manquants',
+      'order_still_available': 'Demande toujours disponible',
+      'order_availability_checking': 'Vérification de la disponibilité…',
+      'order_availability_unknown':
+          'Disponibilité inconnue — vérifiez votre connexion',
+      'pay_and_accept': 'Payer et accepter la demande',
+      'contacting_payment': 'Envoi de la demande de paiement…',
+      'step_payment_sent': 'Demande de paiement envoyée',
+      'step_waiting_payment': 'En attente de votre confirmation Mobile Money',
+      'step_verifying_balance': 'Vérification de votre solde de points',
+      'step_checking_order':
+          'Vérification que la demande est toujours disponible',
+      'step_accepting': 'Acceptation de la demande',
+      'step_opening_delivery': 'Demande acceptée — ouverture de la livraison',
+      'enter_pin_hint':
+          'Saisissez votre code PIN Mobile Money sur votre téléphone '
+          'pour confirmer le paiement.',
+      'ive_paid_check_now': 'J\'ai payé — vérifier maintenant',
+      'payment_confirmed': 'Paiement confirmé',
+      'order_taken_during_topup_title': 'Demande déjà prise',
+      'order_taken_during_topup_message':
+          'Un autre chauffeur a accepté cette demande pendant votre '
+          'rechargement. Vos points restent en sécurité dans votre '
+          'portefeuille pour la prochaine demande.',
+      'order_cancelled_during_topup_title': 'Demande annulée',
+      'order_cancelled_during_topup_message':
+          'Le client a annulé cette demande. '
+          'Les points ajoutés restent dans votre portefeuille.',
+      'order_not_found_message': 'Cette demande n\'existe plus.',
+      'points_safe_in_wallet':
+          'Vos points sont en sécurité dans votre portefeuille.',
+      'not_charged_note': 'Vous n\'avez pas été débité.',
+      'payment_not_confirmed_title': 'Paiement non confirmé',
+      'payment_not_confirmed_message':
+          'Nous n\'avons pas encore pu confirmer votre paiement. '
+          'Si vous avez saisi votre PIN, appuyez sur « Vérifier à nouveau ». '
+          'Aucun montant n\'est perdu — les dépôts sont régularisés '
+          'automatiquement.',
+      'check_again': 'Vérifier à nouveau',
+      'open_my_wallet': 'Ouvrir mon portefeuille',
+      'points_gate_topup_hint':
+          'Cette demande reste visible pour les autres chauffeurs pendant '
+          'le rechargement. Elle sera acceptée automatiquement si elle est '
+          'encore disponible.',
+      'amount_below_needed': 'Le montant doit être d\'au moins {amount}',
+      'verify_request_failed_title': 'Vérification impossible',
+      'verify_request_failed_message':
+          'Impossible de vérifier la demande. '
+          'Vérifiez votre connexion et réessayez.',
+      'balance_not_updated_hint':
+          'Solde pas encore mis à jour. Si le paiement est effectué, '
+          'patientez quelques secondes puis vérifiez à nouveau.',
+      'payment_window_left': 'Temps restant : {time}',
       // Home
       'good_morning': 'Bonjour',
       'good_afternoon': 'Bon après-midi',

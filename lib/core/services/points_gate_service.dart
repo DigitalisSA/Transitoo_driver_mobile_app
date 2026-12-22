@@ -1,22 +1,5 @@
 // lib/core/services/points_gate_service.dart
-//
-// POINTS GATE — pre-acceptance check for DRIVER_FREELANCE.
-//
-// Rule (mirrors TWS pointService.validateForOrder):
-//   requiredPoints = orderPriceFCFA / fcfaPerPoint   (rounded UP to 2 dp)
-//   canAccept      = wallet.status == ACTIVE && pointsBalance >= required
-//
-// Reuses the ALREADY IMPLEMENTED client code:
-//   • WalletService.getPointsConfig    → GET /api/points/config
-//   • WalletService.checkWalletExists  → GET /api/wallets/owner/{driverId}
-// Both calls run in PARALLEL (≤10 s worst case, covered by the Accept spinner).
-//
-// Fail-closed: if the check cannot be performed (network/config error),
-// the result is `checkFailed` → the UI offers Retry / Close, never a
-// silent pass. Regular DRIVER (company) accounts are NOT gated.
-//
-// NOTE: this is a UX pre-check. The backend order-deduction endpoint
-// remains the authoritative, idempotent enforcement at charge time.
+
 import '../models/driver_request.dart';
 import 'auth_service.dart';
 import 'user_service.dart';
@@ -49,6 +32,16 @@ class PointsCheckResult {
 
   bool get canAccept => status == PointsCheckStatus.allowed;
   bool get isRetryable => status == PointsCheckStatus.checkFailed;
+    /// Points still missing (0 when the balance already covers the order).
+  double get shortfallPoints {
+    final diff = requiredPoints - availablePoints;
+    return diff > 0 ? diff : 0;
+  }
+
+  /// EXACT FCFA needed to cover the shortfall, rounded UP to whole FCFA
+  /// (Mobile Money operators do not accept decimal amounts).
+  /// This is what TopUpToAcceptScreen pre-fills in the deposit form.
+  int get suggestedTopUpFcfa => (shortfallPoints * fcfaPerPoint).ceil();
 }
 
 class PointsGateService {

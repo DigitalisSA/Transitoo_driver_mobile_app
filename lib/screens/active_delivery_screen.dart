@@ -144,12 +144,12 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   ];
 
   List<String> _stepLabels(AppLocalizations l10n) => [
-        l10n.stepAccepted,
-        l10n.stepToPickup,
-        l10n.stepPickedUp,
-        l10n.stepToDropoff,
-        l10n.stepDelivered,
-      ];
+    l10n.stepAccepted,
+    l10n.stepToPickup,
+    l10n.stepPickedUp,
+    l10n.stepToDropoff,
+    l10n.stepDelivered,
+  ];
 
   @override
   void initState() {
@@ -203,7 +203,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   }) {
     if (!_mapReady || !mounted) return;
     if (!_isValidLatLng(center) || !zoom.isFinite) return;
-   _camCtrl ??= AnimationController(vsync: this, duration: duration)
+    _camCtrl ??= AnimationController(vsync: this, duration: duration)
       ..addListener(_tickCamera);
     _camCtrl!.stop();
     _camCtrl!.duration = duration;
@@ -233,29 +233,26 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   // DRIVING MODE — in-place overlay. Zero new GPS/network work.
   // ─────────────────────────────────────────────────────────────
   bool get _canStartNavigation => switch (_phase) {
-        _DeliveryPhase.delivered => false,
-        _ => !_isOrderCancelled,
-      };
+    _DeliveryPhase.delivered => false,
+    _ => !_isOrderCancelled,
+  };
 
   LatLng? get _navigationDestination => switch (_phase) {
-        _DeliveryPhase.accepted ||
-        _DeliveryPhase.headingToPickup ||
-        _DeliveryPhase.atPickup =>
-          _effectivePickup,
-        _DeliveryPhase.pickedUp ||
-        _DeliveryPhase.headingToDropoff ||
-        _DeliveryPhase.atDropoff =>
-          _effectiveDropoff,
-        _ => null,
-      };
+    _DeliveryPhase.accepted ||
+    _DeliveryPhase.headingToPickup ||
+    _DeliveryPhase.atPickup => _effectivePickup,
+    _DeliveryPhase.pickedUp ||
+    _DeliveryPhase.headingToDropoff ||
+    _DeliveryPhase.atDropoff => _effectiveDropoff,
+    _ => null,
+  };
 
   bool get _navigatingToPickup => switch (_phase) {
-        _DeliveryPhase.accepted ||
-        _DeliveryPhase.headingToPickup ||
-        _DeliveryPhase.atPickup =>
-          true,
-        _ => false,
-      };
+    _DeliveryPhase.accepted ||
+    _DeliveryPhase.headingToPickup ||
+    _DeliveryPhase.atPickup => true,
+    _ => false,
+  };
 
   Future<void> _enterDrivingMode() async {
     final l10n = AppLocalizations.of(context);
@@ -286,7 +283,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     HapticFeedback.selectionClick();
 
     final cached = _lastRouteResult;
-    final reusable = cached != null &&
+    final reusable =
+        cached != null &&
         cached.steps.isNotEmpty &&
         _routeDestination != null &&
         _latLngEquals(_routeDestination!, dest);
@@ -400,9 +398,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final remaining = const Distance().as(LengthUnit.Meter, cur, dest);
     final maneuver =
         DrivingModeService.instance.currentStep ?? _drivingManeuver;
-    final toManeuver = maneuver == null
-        ? null
-        : const Distance().as(LengthUnit.Meter, cur, maneuver.location);
+    final toManeuver =
+        maneuver == null
+            ? null
+            : const Distance().as(LengthUnit.Meter, cur, maneuver.location);
 
     final route = _lastRouteResult;
     int eta;
@@ -414,7 +413,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     }
     if (eta < 1) eta = 1;
 
-    final changed = maneuver != _drivingManeuver ||
+    final changed =
+        maneuver != _drivingManeuver ||
         _drivingRemainingM == null ||
         _drivingEtaMin != eta ||
         (remaining - _drivingRemainingM!).abs() > 15 ||
@@ -439,19 +439,18 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     _orderStatusPollTimer = Timer.periodic(_kStatusPollInterval, (_) {
       _checkOrderStatusOnce(reason: 'poll');
     });
-    _cancelledSub =
-        NotificationService.instance.requestCancelledStream.listen(
-      (cancelledRequestId) {
-        if (cancelledRequestId.trim() != widget.request.requestId.trim()) {
-          return;
-        }
-        print(
-          '[ActiveDeliveryScreen] socket: client cancelled '
-          '$cancelledRequestId',
-        );
-        _onClientCancelled(source: 'socket');
-      },
-    );
+    _cancelledSub = NotificationService.instance.requestCancelledStream.listen((
+      cancelledRequestId,
+    ) {
+      if (cancelledRequestId.trim() != widget.request.requestId.trim()) {
+        return;
+      }
+      print(
+        '[ActiveDeliveryScreen] socket: client cancelled '
+        '$cancelledRequestId',
+      );
+      _onClientCancelled(source: 'socket');
+    });
   }
 
   Future<void> _checkOrderStatusOnce({required String reason}) async {
@@ -511,12 +510,14 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final cur = _safeLatLng(_currentPosition);
     final pickup = _effectivePickup;
     final dropoff = _effectiveDropoff;
-    _distanceToPickupM = (cur != null && _isValidLatLng(pickup))
-        ? const Distance().as(LengthUnit.Meter, cur, pickup!)
-        : null;
-    _distanceToDropoffM = (cur != null && _isValidLatLng(dropoff))
-        ? const Distance().as(LengthUnit.Meter, cur, dropoff!)
-        : null;
+    _distanceToPickupM =
+        (cur != null && _isValidLatLng(pickup))
+            ? const Distance().as(LengthUnit.Meter, cur, pickup!)
+            : null;
+    _distanceToDropoffM =
+        (cur != null && _isValidLatLng(dropoff))
+            ? const Distance().as(LengthUnit.Meter, cur, dropoff!)
+            : null;
   }
 
   bool _isInsideArrivalZone(double? distanceM) {
@@ -621,9 +622,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
 
   Future<void> _loadDriverId() async {
     final token = await AuthService.getToken();
-    final id = (token != null && token.isNotEmpty)
-        ? TripService.extractDriverIdFromToken(token)
-        : null;
+    final id =
+        (token != null && token.isNotEmpty)
+            ? TripService.extractDriverIdFromToken(token)
+            : null;
     final name = (await UserService.getFullName())?.trim();
     print('[ActiveDeliveryScreen] driverId => $id | driverName => $name');
     if (!mounted) return;
@@ -646,8 +648,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           setState(() {
             _currentPosition = latLng;
             _gpsAccuracyM = _sanitizeAccuracy(position.accuracy);
-            _headingValid =
-                position.heading.isFinite && position.heading >= 0;
+            _headingValid = position.heading.isFinite && position.heading >= 0;
             if (_headingValid) _headingDeg = position.heading;
             _updateArrivalDistances();
           });
@@ -956,12 +957,14 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
 
       final bounds = LatLngBounds.fromPoints(points);
       final camera = _mapController.camera;
-      final screenH = camera.size.height == 0
-          ? MediaQuery.sizeOf(context).height
-          : camera.size.height;
-      final screenW = camera.size.width == 0
-          ? MediaQuery.sizeOf(context).width
-          : camera.size.width;
+      final screenH =
+          camera.size.height == 0
+              ? MediaQuery.sizeOf(context).height
+              : camera.size.height;
+      final screenW =
+          camera.size.width == 0
+              ? MediaQuery.sizeOf(context).width
+              : camera.size.width;
 
       if (screenH == 0 || screenW == 0) {
         WidgetsBinding.instance.addPostFrameCallback(
@@ -1021,8 +1024,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final target = switch (_phase) {
       _DeliveryPhase.accepted ||
       _DeliveryPhase.headingToPickup ||
-      _DeliveryPhase.atPickup =>
-        pickup,
+      _DeliveryPhase.atPickup => pickup,
       _ => dropoff,
     };
     final cur = _safeLatLng(_currentPosition);
@@ -1152,10 +1154,11 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
       isScrollControlled: true,
       backgroundColor: Colors.transparent,
       isDismissible: false,
-      builder: (_) => _CancelDeliverySheet(
-        orderId: widget.request.requestId,
-        onCancelled: _onDeliveryCancelled,
-      ),
+      builder:
+          (_) => _CancelDeliverySheet(
+            orderId: widget.request.requestId,
+            onCancelled: _onDeliveryCancelled,
+          ),
     );
   }
 
@@ -1214,43 +1217,44 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
       shape: const RoundedRectangleBorder(
         borderRadius: BorderRadius.vertical(top: Radius.circular(24)),
       ),
-      builder: (context) => SafeArea(
-        child: Column(
-          mainAxisSize: MainAxisSize.min,
-          children: [
-            const SizedBox(height: 10),
-            Container(
-              width: 44,
-              height: 4,
-              decoration: BoxDecoration(
-                color: AppColors.outlineVariant,
-                borderRadius: BorderRadius.circular(2),
-              ),
+      builder:
+          (context) => SafeArea(
+            child: Column(
+              mainAxisSize: MainAxisSize.min,
+              children: [
+                const SizedBox(height: 10),
+                Container(
+                  width: 44,
+                  height: 4,
+                  decoration: BoxDecoration(
+                    color: AppColors.outlineVariant,
+                    borderRadius: BorderRadius.circular(2),
+                  ),
+                ),
+                const SizedBox(height: 8),
+                ListTile(
+                  leading: const Icon(
+                    LucideIcons.triangle_alert,
+                    color: AppColors.error,
+                  ),
+                  title: Text(l10n.reportIssue),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _reportIssue();
+                  },
+                ),
+                ListTile(
+                  leading: const Icon(LucideIcons.info),
+                  title: Text(l10n.deliveryInfo),
+                  onTap: () {
+                    Navigator.pop(context);
+                    _showDeliveryInfoSheet();
+                  },
+                ),
+                const SizedBox(height: 8),
+              ],
             ),
-            const SizedBox(height: 8),
-            ListTile(
-              leading: const Icon(
-                LucideIcons.triangle_alert,
-                color: AppColors.error,
-              ),
-              title: Text(l10n.reportIssue),
-              onTap: () {
-                Navigator.pop(context);
-                _reportIssue();
-              },
-            ),
-            ListTile(
-              leading: const Icon(LucideIcons.info),
-              title: Text(l10n.deliveryInfo),
-              onTap: () {
-                Navigator.pop(context);
-                _showDeliveryInfoSheet();
-              },
-            ),
-            const SizedBox(height: 8),
-          ],
-        ),
-      ),
+          ),
     );
   }
 
@@ -1262,28 +1266,40 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
       context: context,
       backgroundColor: Colors.transparent,
       isScrollControlled: true,
-      builder: (_) => _DeliveryInfoSheet(
-        orderId: l10n.deliveryNumber(_shortRequestId(widget.request.requestId)),
-        status: _statusText,
-        statusColor: _statusColor,
-        client: widget.request.clientName.trim().isEmpty ||
-                widget.request.clientName == 'Unknown'
-            ? l10n.unknownClient
-            : widget.request.clientName,
-        phone: widget.request.clientPhone.trim().isEmpty ||
-                widget.request.clientPhone == 'N/A'
-            ? l10n.notAvailable
-            : widget.request.clientPhone,
-        price: _formatPrice(widget.request.clientPrice),
-        distance: _effectiveDistance != null
-            ? '${_effectiveDistance!.toStringAsFixed(1)} km'
-            : l10n.notAvailable,
-        eta: minutes != null ? '$minutes min' : l10n.notAvailable,
-        pickup: _resolvedPickupAddress ??
-            (_isResolvingAddresses ? l10n.loadingPickup : l10n.nearbyLocation),
-        dropoff: _resolvedDropoffAddress ??
-            (_isResolvingAddresses ? l10n.loadingDropoff : l10n.nearbyLocation),
-      ),
+      builder:
+          (_) => _DeliveryInfoSheet(
+            orderId: l10n.deliveryNumber(
+              _shortRequestId(widget.request.requestId),
+            ),
+            status: _statusText,
+            statusColor: _statusColor,
+            client:
+                widget.request.clientName.trim().isEmpty ||
+                        widget.request.clientName == 'Unknown'
+                    ? l10n.unknownClient
+                    : widget.request.clientName,
+            phone:
+                widget.request.clientPhone.trim().isEmpty ||
+                        widget.request.clientPhone == 'N/A'
+                    ? l10n.notAvailable
+                    : widget.request.clientPhone,
+            price: _formatPrice(widget.request.clientPrice),
+            distance:
+                _effectiveDistance != null
+                    ? '${_effectiveDistance!.toStringAsFixed(1)} km'
+                    : l10n.notAvailable,
+            eta: minutes != null ? '$minutes min' : l10n.notAvailable,
+            pickup:
+                _resolvedPickupAddress ??
+                (_isResolvingAddresses
+                    ? l10n.loadingPickup
+                    : l10n.nearbyLocation),
+            dropoff:
+                _resolvedDropoffAddress ??
+                (_isResolvingAddresses
+                    ? l10n.loadingDropoff
+                    : l10n.nearbyLocation),
+          ),
     );
   }
 
@@ -1372,6 +1388,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
 
       _notifyTripEvent(
         event: 'PACKAGE_PICKED_UP',
+        stage: 3, // ★ cargo onboard → client shows "To Drop-off" as current
         templateName: 'order_pickup',
         title: l10n.notifPickupTitle,
         message: l10n.notifPickupMessage,
@@ -1379,13 +1396,13 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           ..._baseTemplateVars,
           'pickup_address': _pickupTitle,
           'dropoff_address': _dropoffTitle,
-          'estimated_arrival': _effectiveDuration != null
-              ? '${_effectiveDuration!.round()} min'
-              : l10n.soonWord,
+          'estimated_arrival':
+              _effectiveDuration != null
+                  ? '${_effectiveDuration!.round()} min'
+                  : l10n.soonWord,
         },
         token: token,
       );
-
       _transitionPhase(_DeliveryPhase.headingToDropoff);
     });
   }
@@ -1418,15 +1435,13 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
             : l10n.deliveryCompletedSnack,
       );
 
-      _notifyTripEvent(
+           _notifyTripEvent(
         event: 'PACKAGE_DELIVERED',
+        stage: 4, // ★ delivered
         templateName: 'order_delivered',
         title: l10n.notifDeliveredTitle,
         message: l10n.notifDeliveredMessage,
-        templateVariables: {
-          ..._baseTemplateVars,
-          'dropoff_address': _dropoffTitle,
-        },
+        templateVariables: {..._baseTemplateVars, 'dropoff_address': _dropoffTitle},
         token: token,
       );
 
@@ -1439,6 +1454,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final token = await AuthService.getToken();
     _notifyTripEvent(
       event: 'DRIVER_ARRIVED_AT_DROPOFF',
+      stage: 3, // ★ at drop-off, handover pending (delivery not yet confirmed)
       templateName: 'order_dropoff',
       title: l10n.notifArrivedTitle,
       message: l10n.notifArrivedMessage,
@@ -1456,10 +1472,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           : AppLocalizations.of(context).driverDefaultName;
 
   Map<String, String> get _baseTemplateVars => {
-        'driver_name': _driverDisplayName,
-        'platformName': 'Transitoo',
-        'year': DateTime.now().year.toString(),
-      };
+    'driver_name': _driverDisplayName,
+    'platformName': 'Transitoo',
+    'year': DateTime.now().year.toString(),
+  };
 
   void _notifyTripEvent({
     required String event,
@@ -1468,6 +1484,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     required String message,
     required Map<String, String> templateVariables,
     String? token,
+    int? stage, // ★ NEW — client progress-stage hint
   }) {
     TripService.notifyClientEvent(
       orderId: widget.request.requestId,
@@ -1479,6 +1496,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
       message: message,
       templateVariables: templateVariables,
       token: token,
+      stage: stage, // ★ NEW
     );
   }
 
@@ -1544,11 +1562,9 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   Color get _arrivalHintColor {
     final inRange = switch (_phase) {
       _DeliveryPhase.accepted ||
-      _DeliveryPhase.headingToPickup =>
-        _canConfirmPickupArrival,
+      _DeliveryPhase.headingToPickup => _canConfirmPickupArrival,
       _DeliveryPhase.pickedUp ||
-      _DeliveryPhase.headingToDropoff =>
-        _canConfirmDropoffArrival,
+      _DeliveryPhase.headingToDropoff => _canConfirmDropoffArrival,
       _ => true,
     };
     return inRange ? AppColors.onSurfaceVariant : AppColors.navOrange;
@@ -1564,9 +1580,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     return amount == null ? '—' : CurrencyFormatter.formatFCFA(amount);
   }
 
-  String _shortRequestId(String id) => id.trim().isEmpty
-      ? '—'
-      : (id.length > 8 ? id.substring(0, 8) : id).toUpperCase();
+  String _shortRequestId(String id) =>
+      id.trim().isEmpty
+          ? '—'
+          : (id.length > 8 ? id.substring(0, 8) : id).toUpperCase();
 
   // ─────────────────────────────────────────────────────────────
   // BUILD
@@ -1684,15 +1701,16 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final bool pickupIsTarget = switch (_phase) {
       _DeliveryPhase.accepted ||
       _DeliveryPhase.headingToPickup ||
-      _DeliveryPhase.atPickup =>
-        true,
+      _DeliveryPhase.atPickup => true,
       _ => false,
     };
     final LatLng? zoneTarget = pickupIsTarget ? pickup : dropoff;
-    final bool zoneInside = pickupIsTarget
-        ? _hasRealArrival(_distanceToPickupM)
-        : _hasRealArrival(_distanceToDropoffM);
-    final bool showZone = _showArrivalZone &&
+    final bool zoneInside =
+        pickupIsTarget
+            ? _hasRealArrival(_distanceToPickupM)
+            : _hasRealArrival(_distanceToDropoffM);
+    final bool showZone =
+        _showArrivalZone &&
         !_isOrderCancelled &&
         _phase != _DeliveryPhase.delivered &&
         zoneTarget != null;
@@ -1736,7 +1754,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           icon: LucideIcons.package,
           label: l10n.pickup,
           emphasized: pickupIsTarget,
-          arrived: pickupIsTarget &&
+          arrived:
+              pickupIsTarget &&
               (_phase == _DeliveryPhase.atPickup ||
                   _hasRealArrival(_distanceToPickupM)),
         ),
@@ -1751,7 +1770,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           icon: LucideIcons.flag,
           label: l10n.delivery,
           emphasized: !pickupIsTarget && _phase != _DeliveryPhase.delivered,
-          arrived: !pickupIsTarget &&
+          arrived:
+              !pickupIsTarget &&
               (_phase == _DeliveryPhase.atDropoff ||
                   _phase == _DeliveryPhase.delivered ||
                   _hasRealArrival(_distanceToDropoffM)),
@@ -1829,8 +1849,9 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
       children: [
         buildOsmTileLayer(
           _mapStyle,
-          errorTileCallback: (tile, error, stackTrace) =>
-              print('[ActiveDeliveryScreen] tile error => $error'),
+          errorTileCallback:
+              (tile, error, stackTrace) =>
+                  print('[ActiveDeliveryScreen] tile error => $error'),
         ),
 
         // 150 m arrival zone — the geofence the driver must enter.
@@ -1843,9 +1864,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
                 useRadiusInMeter: true,
                 color: (zoneInside ? AppColors.fleetGreen : AppColors.navOrange)
                     .withValues(alpha: 0.10),
-                borderColor:
-                    (zoneInside ? AppColors.fleetGreen : AppColors.navOrange)
-                        .withValues(alpha: 0.55),
+                borderColor: (zoneInside
+                        ? AppColors.fleetGreen
+                        : AppColors.navOrange)
+                    .withValues(alpha: 0.55),
                 borderStrokeWidth: 1.6,
               ),
             ],
@@ -1857,9 +1879,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
         // OSM attribution — visible above the sheet / maneuver card.
         Positioned(
           left: 10,
-          bottom: _isDrivingMode
-              ? 128
-              : MediaQuery.of(context).size.height * 0.46 + 10,
+          bottom:
+              _isDrivingMode
+                  ? 128
+                  : MediaQuery.of(context).size.height * 0.46 + 10,
           child: const OsmAttributionChip(),
         ),
 
@@ -1917,25 +1940,24 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   Widget _mapCircleButton({
     required IconData icon,
     required VoidCallback onTap,
-  }) =>
-      GestureDetector(
-        onTap: onTap,
-        child: Container(
-          padding: const EdgeInsets.all(11),
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.10),
-                blurRadius: 8,
-                offset: const Offset(0, 2),
-              ),
-            ],
+  }) => GestureDetector(
+    onTap: onTap,
+    child: Container(
+      padding: const EdgeInsets.all(11),
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.10),
+            blurRadius: 8,
+            offset: const Offset(0, 2),
           ),
-          child: Icon(icon, size: 20, color: AppColors.onSurface),
-        ),
-      );
+        ],
+      ),
+      child: Icon(icon, size: 20, color: AppColors.onSurface),
+    ),
+  );
 
   // ─────────────────────────────────────────────────────────────
   // DRIVING MODE UI
@@ -2019,32 +2041,32 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     required IconData icon,
     required Color color,
     required VoidCallback onTap,
-  }) =>
-      GestureDetector(
-        onTap: onTap,
-        child: Container(
-          width: 48,
-          height: 48,
-          decoration: BoxDecoration(
-            color: Colors.white,
-            borderRadius: BorderRadius.circular(14),
-            boxShadow: [
-              BoxShadow(
-                color: Colors.black.withValues(alpha: 0.15),
-                blurRadius: 10,
-              ),
-            ],
+  }) => GestureDetector(
+    onTap: onTap,
+    child: Container(
+      width: 48,
+      height: 48,
+      decoration: BoxDecoration(
+        color: Colors.white,
+        borderRadius: BorderRadius.circular(14),
+        boxShadow: [
+          BoxShadow(
+            color: Colors.black.withValues(alpha: 0.15),
+            blurRadius: 10,
           ),
-          child: Icon(icon, size: 22, color: color),
-        ),
-      );
+        ],
+      ),
+      child: Icon(icon, size: 22, color: color),
+    ),
+  );
 
   Widget _buildDrivingManeuverCard() {
     final l10n = AppLocalizations.of(context);
     final lang = Localizations.localeOf(context).languageCode;
     final svc = DrivingModeService.instance;
     final maneuver = _drivingManeuver;
-    final routeMissing = !_isFetchingRoute &&
+    final routeMissing =
+        !_isFetchingRoute &&
         (_lastRouteResult == null || _lastRouteResult!.steps.isEmpty);
 
     if (!_isValidLatLng(_currentPosition)) {
@@ -2216,8 +2238,7 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
           if (svc.isActive) ...[
             const SizedBox(width: 10),
             Container(
-              padding:
-                  const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
+              padding: const EdgeInsets.symmetric(horizontal: 10, vertical: 6),
               decoration: BoxDecoration(
                 color: AppColors.surfaceContainerLow,
                 borderRadius: BorderRadius.circular(10),
@@ -2236,20 +2257,20 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
   }
 
   Widget _drivingCardShell({required Widget child}) => Container(
-        padding: const EdgeInsets.all(16),
-        decoration: BoxDecoration(
-          color: Colors.white,
-          borderRadius: BorderRadius.circular(20),
-          boxShadow: [
-            BoxShadow(
-              color: Colors.black.withValues(alpha: 0.15),
-              blurRadius: 20,
-              offset: const Offset(0, -4),
-            ),
-          ],
+    padding: const EdgeInsets.all(16),
+    decoration: BoxDecoration(
+      color: Colors.white,
+      borderRadius: BorderRadius.circular(20),
+      boxShadow: [
+        BoxShadow(
+          color: Colors.black.withValues(alpha: 0.15),
+          blurRadius: 20,
+          offset: const Offset(0, -4),
         ),
-        child: child,
-      );
+      ],
+    ),
+    child: child,
+  );
 
   IconData _maneuverIcon(String type, String? modifier) {
     switch (type) {
@@ -2340,9 +2361,10 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
               ),
               const SizedBox(width: 8),
               GestureDetector(
-                onTap: () => setState(
-                  () => _isTopCardExpanded = !_isTopCardExpanded,
-                ),
+                onTap:
+                    () => setState(
+                      () => _isTopCardExpanded = !_isTopCardExpanded,
+                    ),
                 child: Container(
                   padding: const EdgeInsets.all(8),
                   decoration: BoxDecoration(
@@ -2383,7 +2405,9 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
                 margin: const EdgeInsets.only(top: 17, left: 4, right: 4),
                 decoration: BoxDecoration(
                   color:
-                      i < active ? AppColors.fleetGreen : AppColors.outlineVariant,
+                      i < active
+                          ? AppColors.fleetGreen
+                          : AppColors.outlineVariant,
                   borderRadius: BorderRadius.circular(2),
                 ),
               ),
@@ -2402,15 +2426,11 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     );
   }
 
-  Widget _buildStepItem(
-    _StepDef step,
-    String label,
-    bool done,
-    bool current,
-  ) {
-    final color = done
-        ? AppColors.fleetGreen
-        : current
+  Widget _buildStepItem(_StepDef step, String label, bool done, bool current) {
+    final color =
+        done
+            ? AppColors.fleetGreen
+            : current
             ? AppColors.primary
             : AppColors.outline;
     return Column(
@@ -2516,7 +2536,9 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
     final l10n = AppLocalizations.of(context);
     final rawName = widget.request.clientName.trim();
     final clientName =
-        (rawName.isEmpty || rawName == 'Unknown') ? l10n.unknownClient : rawName;
+        (rawName.isEmpty || rawName == 'Unknown')
+            ? l10n.unknownClient
+            : rawName;
     final clientPhone = widget.request.clientPhone;
     final hasPhone =
         clientPhone.trim().isNotEmpty && clientPhone.trim() != 'N/A';
@@ -2606,9 +2628,11 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
 
   Widget _buildAddressRows() {
     final l10n = AppLocalizations.of(context);
-    final pickupText = _resolvedPickupAddress ??
+    final pickupText =
+        _resolvedPickupAddress ??
         (_isResolvingAddresses ? l10n.loadingPickup : l10n.nearbyLocation);
-    final dropoffText = _resolvedDropoffAddress ??
+    final dropoffText =
+        _resolvedDropoffAddress ??
         (_isResolvingAddresses ? l10n.loadingDropoff : l10n.nearbyLocation);
 
     return Container(
@@ -2819,7 +2843,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
               child: _primaryButton(
                 label: l10n.confirmPackagePickup,
                 loading: _isSubmittingAction,
-                enabled: !_isSubmittingAction &&
+                enabled:
+                    !_isSubmittingAction &&
                     (_phase == _DeliveryPhase.atPickup ||
                         _canConfirmPickupArrival),
                 onPressed: _confirmPickup,
@@ -2841,7 +2866,8 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
               child: _primaryButton(
                 label: l10n.completeDelivery,
                 loading: _isSubmittingAction,
-                enabled: !_isSubmittingAction &&
+                enabled:
+                    !_isSubmittingAction &&
                     (_phase == _DeliveryPhase.atDropoff ||
                         _canConfirmDropoffArrival),
                 onPressed: _confirmDelivered,
@@ -2867,14 +2893,16 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
         child: Container(
           height: 54,
           decoration: BoxDecoration(
-            color: isNavigating
-                ? AppColors.fleetGreen.withValues(alpha: 0.10)
-                : AppColors.surfaceContainerLow,
+            color:
+                isNavigating
+                    ? AppColors.fleetGreen.withValues(alpha: 0.10)
+                    : AppColors.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: isNavigating
-                  ? AppColors.fleetGreen.withValues(alpha: 0.40)
-                  : AppColors.outlineVariant,
+              color:
+                  isNavigating
+                      ? AppColors.fleetGreen.withValues(alpha: 0.40)
+                      : AppColors.outlineVariant,
               width: 1.5,
             ),
           ),
@@ -2894,7 +2922,9 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
                     AppLocalizations.of(context).startNavigation,
                     style: AppTypography.labelLg.copyWith(
                       color:
-                          isNavigating ? AppColors.fleetGreen : AppColors.outline,
+                          isNavigating
+                              ? AppColors.fleetGreen
+                              : AppColors.outline,
                       fontWeight: FontWeight.w700,
                     ),
                   ),
@@ -2917,14 +2947,16 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
         child: Container(
           height: 54,
           decoration: BoxDecoration(
-            color: hasPhone
-                ? AppColors.primary.withValues(alpha: 0.08)
-                : AppColors.surfaceContainerLow,
+            color:
+                hasPhone
+                    ? AppColors.primary.withValues(alpha: 0.08)
+                    : AppColors.surfaceContainerLow,
             borderRadius: BorderRadius.circular(14),
             border: Border.all(
-              color: hasPhone
-                  ? AppColors.primary.withValues(alpha: 0.40)
-                  : AppColors.outlineVariant,
+              color:
+                  hasPhone
+                      ? AppColors.primary.withValues(alpha: 0.40)
+                      : AppColors.outlineVariant,
               width: 1.5,
             ),
           ),
@@ -2976,25 +3008,27 @@ class _ActiveDeliveryScreenState extends State<ActiveDeliveryScreen>
             borderRadius: BorderRadius.circular(14),
           ),
         ),
-        child: loading
-            ? const SizedBox(
-                width: 22,
-                height: 22,
-                child: CircularProgressIndicator(
-                  strokeWidth: 2.5,
-                  color: Colors.white,
-                ),
-              )
-            : FittedBox(
-                fit: BoxFit.scaleDown,
-                child: Text(
-                  label,
-                  style: AppTypography.labelLg.copyWith(
-                    color: enabled ? Colors.white : AppColors.onSurfaceVariant,
-                    fontWeight: FontWeight.w700,
+        child:
+            loading
+                ? const SizedBox(
+                  width: 22,
+                  height: 22,
+                  child: CircularProgressIndicator(
+                    strokeWidth: 2.5,
+                    color: Colors.white,
+                  ),
+                )
+                : FittedBox(
+                  fit: BoxFit.scaleDown,
+                  child: Text(
+                    label,
+                    style: AppTypography.labelLg.copyWith(
+                      color:
+                          enabled ? Colors.white : AppColors.onSurfaceVariant,
+                      fontWeight: FontWeight.w700,
+                    ),
                   ),
                 ),
-              ),
       ),
     );
   }
@@ -3297,9 +3331,10 @@ class _CancelDeliverySheetState extends State<_CancelDeliverySheet> {
       return;
     }
 
-    final comment = _commentController.text.trim().isEmpty
-        ? _selected!.label
-        : _commentController.text.trim();
+    final comment =
+        _commentController.text.trim().isEmpty
+            ? _selected!.label
+            : _commentController.text.trim();
 
     final result = await TripService.cancelOrder(
       orderId: widget.orderId,
@@ -3441,22 +3476,23 @@ class _CancelDeliverySheetState extends State<_CancelDeliverySheet> {
                       borderRadius: BorderRadius.circular(12),
                     ),
                   ),
-                  child: _isSubmitting
-                      ? const SizedBox(
-                          width: 22,
-                          height: 22,
-                          child: CircularProgressIndicator(
-                            strokeWidth: 2.5,
-                            color: Colors.white,
+                  child:
+                      _isSubmitting
+                          ? const SizedBox(
+                            width: 22,
+                            height: 22,
+                            child: CircularProgressIndicator(
+                              strokeWidth: 2.5,
+                              color: Colors.white,
+                            ),
+                          )
+                          : Text(
+                            l10n.confirmCancellation,
+                            style: AppTypography.labelLg.copyWith(
+                              color: Colors.white,
+                              fontWeight: FontWeight.w700,
+                            ),
                           ),
-                        )
-                      : Text(
-                          l10n.confirmCancellation,
-                          style: AppTypography.labelLg.copyWith(
-                            color: Colors.white,
-                            fontWeight: FontWeight.w700,
-                          ),
-                        ),
                 ),
               ),
             ],
@@ -3484,9 +3520,10 @@ class _CancelDeliverySheetState extends State<_CancelDeliverySheet> {
         padding: const EdgeInsets.all(14),
         margin: const EdgeInsets.only(bottom: 10),
         decoration: BoxDecoration(
-          color: selected
-              ? AppColors.error.withValues(alpha: 0.08)
-              : AppColors.surfaceContainerLow,
+          color:
+              selected
+                  ? AppColors.error.withValues(alpha: 0.08)
+                  : AppColors.surfaceContainerLow,
           borderRadius: BorderRadius.circular(12),
           border: Border.all(
             color: selected ? AppColors.error : AppColors.outlineVariant,
@@ -3515,13 +3552,14 @@ class _CancelDeliverySheetState extends State<_CancelDeliverySheet> {
                 ),
                 color: selected ? AppColors.error : Colors.transparent,
               ),
-              child: selected
-                  ? const Icon(
-                      LucideIcons.check,
-                      size: 13,
-                      color: Colors.white,
-                    )
-                  : null,
+              child:
+                  selected
+                      ? const Icon(
+                        LucideIcons.check,
+                        size: 13,
+                        color: Colors.white,
+                      )
+                      : null,
             ),
           ],
         ),

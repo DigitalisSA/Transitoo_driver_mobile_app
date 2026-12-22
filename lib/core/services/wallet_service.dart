@@ -32,6 +32,28 @@ class WalletService {
     }
   }
 
+  /// Reads the driver's CURRENT points balance (single GET).
+  /// TWS sends DECIMAL as STRING ("12000.00") — parsed defensively.
+  /// Returns null when the wallet cannot be read (network / not found),
+  /// so the caller keeps waiting instead of assuming a zero balance.
+  static Future<double?> getPointsBalance({
+    required String ownerId,
+    required String token,
+  }) async {
+    final res = await checkWalletExists(ownerId: ownerId, token: token);
+    if (res['success'] == true && res['data'] is Map) {
+      return _toNum((res['data'] as Map)['pointsBalance']);
+    }
+    return null;
+  }
+
+  static double? _toNum(dynamic v) {
+    if (v == null) return null;
+    if (v is num) return v.toDouble();
+    if (v is String) return double.tryParse(v.replaceAll(',', '').trim());
+    return null;
+  }
+
   static Future<Map<String, dynamic>> createWallet({
     required String ownerId,
     required String ownerType,

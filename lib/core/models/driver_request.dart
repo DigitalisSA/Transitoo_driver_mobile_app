@@ -1,19 +1,31 @@
 // lib/core/models/driver_request.dart
 //
 // FIXES (real-address bug):
-//  1. Address parsing now accepts EVERY key shape the backend uses:
+//  1. Address parsing accepts EVERY key shape the backend uses:
 //     pickup_address / pickupAddress / pickup_address_name / nested
 //     pickup{name,address,street,city} — same for dropoff / delivery /
-//     destination. Previously only *_address_name matched, so names
-//     fell back to the literals 'Pickup Location' / 'Drop-off Location'.
-//  2. Missing names now default to NULL (not a placeholder string) so
+//     destination.
+//  2. Missing names default to NULL (not a placeholder string) so
 //     downstream code knows it must geocode.
 //  3. If an "address" string is actually a coordinate pair, it is used
 //     as a coordinate fallback instead of being displayed as a name.
-//  4. copyWith can now carry RESOLVED address names forward (modal →
+//  4. copyWith carries RESOLVED address names forward (modal →
 //     ActiveDeliveryScreen) without re-geocoding.
+//
+// ★ RESUME FIX (unknown-client bug):
+//  5. copyWith can now also carry clientName / clientPhone — the resume
+//     flow (HomeScreen + ActiveDeliveryStore) restores the client
+//     identity captured at accept time. TOS order JSON only has
+//     clientId, never name/phone.
+//  6. fromJson reads client/user via _nestedMap (SAFE). The old
+//     json['client']?['name'] THROWS when 'client' is a String
+//     (String's [] operator takes an int). Also accepts full_name /
+//     phone_number shapes → if the backend ever adds a client object
+//     to the order payload, it is picked up with zero app changes.
+//  7. fromJson reads 'receivedAt' as a fallback for 'createdAt', so a
+//     toJson → fromJson round-trip (ActiveDeliveryStore persistence)
+//     keeps the original timestamp instead of resetting it to now.
 import 'dart:convert';
-
 import 'package:latlong2/latlong.dart';
 
 class DriverRequest {
@@ -28,14 +40,12 @@ class DriverRequest {
   final DateTime? receivedAt;
   final LatLng? pickupLocation;
   final LatLng? dropoffLocation;
-
   final String? pickupAddressName;
   final String? pickupAddressStreet;
   final String? pickupAddressCity;
   final String? dropoffAddressName;
   final String? dropoffAddressStreet;
   final String? dropoffAddressCity;
-
   final String? packageType;
   final String? packageWeight;
   final String? packageSize;
@@ -73,6 +83,8 @@ class DriverRequest {
     double? distanceKm,
     int? etaMinutes,
     String? clientPrice,
+    String? clientName, // ★ NEW — restore client identity on resume
+    String? clientPhone, // ★ NEW — restore client identity on resume
     String? pickupAddressName,
     String? pickupAddressStreet,
     String? pickupAddressCity,
@@ -83,8 +95,8 @@ class DriverRequest {
     return DriverRequest(
       eventType: eventType,
       requestId: requestId,
-      clientName: clientName,
-      clientPhone: clientPhone,
+      clientName: clientName ?? this.clientName, // ★ NEW
+      clientPhone: clientPhone ?? this.clientPhone, // ★ NEW
       clientPrice: clientPrice ?? this.clientPrice,
       deliveryLocation: deliveryLocation,
       serviceType: serviceType,
@@ -109,6 +121,7 @@ class DriverRequest {
 
   factory DriverRequest.fromPayload(Map<String, dynamic> payload) {
     print('[DriverRequest] fromPayload called');
+
     final metadata = payload['metadata'] as Map<String, dynamic>? ?? {};
     final templateVars =
         metadata['templateVariables'] as Map<String, dynamic>? ??
@@ -159,6 +172,7 @@ class DriverRequest {
     LatLng? pickupLoc = _extractCoordinate(templateVars, 'pickup') ??
         _extractCoordinate(metadata, 'pickup') ??
         _extractCoordinate(payload, 'pickup');
+
     LatLng? dropoffLoc = _extractCoordinate(templateVars, 'dropoff') ??
         _extractCoordinate(metadata, 'dropoff') ??
         _extractCoordinate(payload, 'dropoff');
@@ -173,6 +187,7 @@ class DriverRequest {
     final pickupObj = _nestedMap(templateVars, 'pickup') ??
         _nestedMap(metadata, 'pickup') ??
         _nestedMap(payload, 'pickup');
+
     final dropoffObj = _nestedMap(templateVars, 'dropoff') ??
         _nestedMap(metadata, 'dropoff') ??
         _nestedMap(payload, 'dropoff') ??
@@ -272,8 +287,8 @@ class DriverRequest {
         ]) ??
         '';
 
-    // ── NEW: an "address" that is really a coordinate pair becomes a
-    // coordinate fallback (it will be geocoded into a real name). ──
+    // ── An "address" that is really a coordinate pair becomes a
+    //    coordinate fallback (it will be geocoded into a real name). ──
     pickupLoc ??= _coordFromText(pickupAddressName);
     dropoffLoc ??= _coordFromText(dropoffAddressName);
 
@@ -374,7 +389,8 @@ class DriverRequest {
     );
   }
 
-  /// Parses a raw API order JSON (e.g. from OrderService.getOrders).
+  /// Parses a raw API order JSON (e.g. from OrderService.getOrders)
+  /// AND the persisted ActiveDeliveryStore snapshot (toJson round-trip).
   factory DriverRequest.fromJson(Map<String, dynamic> json) {
     final pickupLat = _toDouble(
       json['pickupLat'] ?? json['pickup_lat'] ?? json['pickupLatitude'],
@@ -399,6 +415,13 @@ class DriverRequest {
     final dropoffObj =
         _nestedMap(json, 'dropoff') ?? _nestedMap(json, 'destination');
 
+    // ★ NEW — SAFE nested access. The old json['client']?['name']
+    //   threw a TypeError when 'client' was a String (String's []
+    //   operator takes an int index, not 'name'). _nestedMap returns
+    //   null for any non-Map value → never throws.
+    final clientObj = _nestedMap(json, 'client');
+    final userObj = _nestedMap(json, 'user');
+
     final String? pickupName = _pickFirstNotEmpty([
       json['pickupAddressName']?.toString(),
       json['pickup_address_name']?.toString(),
@@ -408,6 +431,7 @@ class DriverRequest {
       pickupObj?['address']?.toString(),
       pickupObj?['formatted_address']?.toString(),
     ]);
+
     final String? dropoffName = _pickFirstNotEmpty([
       json['dropoffAddressName']?.toString(),
       json['dropoff_address_name']?.toString(),
@@ -422,6 +446,7 @@ class DriverRequest {
     final LatLng? pickupLoc = (pickupLat != null && pickupLng != null)
         ? LatLng(pickupLat, pickupLng)
         : (_extractCoordinate(json, 'pickup') ?? _coordFromText(pickupName));
+
     final LatLng? dropoffLoc = (dropoffLat != null && dropoffLng != null)
         ? LatLng(dropoffLat, dropoffLng)
         : (_extractCoordinate(json, 'dropoff') ?? _coordFromText(dropoffName));
@@ -435,15 +460,17 @@ class DriverRequest {
       clientName: _pickFirstNotEmpty([
             json['clientName']?.toString(),
             json['client_name']?.toString(),
-            json['client']?['name']?.toString(),
-            json['user']?['name']?.toString(),
+            clientObj?['name']?.toString(), // ★ safe Map access
+            clientObj?['full_name']?.toString(), // ★ extra shape
+            userObj?['name']?.toString(), // ★ safe Map access
           ]) ??
           'Unknown',
       clientPhone: _pickFirstNotEmpty([
             json['clientPhone']?.toString(),
             json['client_phone']?.toString(),
-            json['client']?['phone']?.toString(),
-            json['user']?['phone']?.toString(),
+            clientObj?['phone']?.toString(), // ★ safe Map access
+            clientObj?['phone_number']?.toString(), // ★ extra shape
+            userObj?['phone']?.toString(), // ★ safe Map access
           ]) ??
           'N/A',
       clientPrice: _pickFirstNotEmpty([
@@ -464,9 +491,14 @@ class DriverRequest {
       serviceType:
           json['serviceType']?.toString() ?? json['service_type']?.toString(),
       city: json['city']?.toString(),
-      receivedAt:
-          DateTime.tryParse(json['createdAt']?.toString() ?? '') ??
-              DateTime.now(),
+      // ★ FIX: toJson writes 'receivedAt' — read it as a fallback so
+      //   the persistence round-trip keeps the original timestamp.
+      receivedAt: DateTime.tryParse(
+            json['createdAt']?.toString() ??
+                json['receivedAt']?.toString() ??
+                '',
+          ) ??
+          DateTime.now(),
       pickupLocation: pickupLoc,
       dropoffLocation: dropoffLoc,
       pickupAddressName: pickupName,
@@ -527,6 +559,7 @@ class DriverRequest {
   // ═══════════════════════════════════════════════════════════
   // HELPERS
   // ═══════════════════════════════════════════════════════════
+
   static String? _pickFirstNotEmpty(List<String?> candidates) {
     for (final c in candidates) {
       if (c != null && c.isNotEmpty && c != 'null' && c != 'string') {
@@ -592,6 +625,7 @@ class DriverRequest {
     if (loc == null || loc.isEmpty || loc == 'null' || loc == 'string') {
       return (null, null);
     }
+
     try {
       final dynamic json = jsonDecode(loc);
       if (json is Map<String, dynamic>) {
@@ -611,6 +645,7 @@ class DriverRequest {
         if (pickup != null || dropoff != null) return (pickup, dropoff);
       }
     }
+
     if (loc.contains('|')) {
       final parts = loc.split('|');
       if (parts.length == 2) {
@@ -620,6 +655,7 @@ class DriverRequest {
         );
       }
     }
+
     final nums =
         loc.split(',').map((s) => double.tryParse(s.trim())).toList();
     if (nums.length == 4 && nums.every((n) => n != null)) {

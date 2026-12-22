@@ -287,6 +287,11 @@ class TripService {
   // CLIENT NOTIFICATION (TNOT) — templated, best-effort.
   // Reuses /notifications/client/order-accepted with a per-event
   // templateName. Never blocks or breaks the driver flow.
+  //
+  // ★ NEW: optional `stage` — the client's 5-step progress index
+  //   (0 Accepted · 1 To Pickup · 2 Picked Up · 3 To Drop-off · 4 Delivered).
+  //   Sent in metadata so the client maps the notification deterministically
+  //   instead of fuzzy-matching localized title text.
   // ═══════════════════════════════════════════════════════
   static Future<void> notifyClientEvent({
     required String orderId,
@@ -298,6 +303,7 @@ class TripService {
     required String message,
     Map<String, String> templateVariables = const {},
     String? token,
+    int? stage, // ★ NEW
   }) async {
     if (clientId == null || clientId.isEmpty) {
       print('[TripService] notify($event) skipped — clientId unavailable');
@@ -318,11 +324,14 @@ class TripService {
                 'orderId': orderId,
                 'driverId': driverId ?? '',
                 'event': event,
+                if (stage != null) 'stage': stage, // ★ NEW
               },
             }),
           )
           .timeout(const Duration(seconds: 8));
-      print('[TripService] notify($event) → ${response.statusCode}');
+      print(
+        '[TripService] notify($event, stage=$stage) → ${response.statusCode}',
+      );
     } catch (e) {
       print('[TripService] notify($event) failed (non-blocking): $e');
     }

@@ -22,6 +22,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/device_service.dart';
 import '../core/services/geocoding_service.dart';
+
+import '../core/services/active_delivery_store.dart';
 import '../core/services/location_service.dart';
 import '../core/services/order_service.dart';
 import '../core/services/user_service.dart';
@@ -321,27 +323,52 @@ class _HomeScreenState extends State<HomeScreen>
     );
   }
 
-  Future<void> _goToActiveDelivery() async {
-    if (_activeOrderData == null) {
-      _showErrorSnackBar(AppLocalizations.of(context).noActiveDelivery);
-      return;
-    }
-    try {
-      final request = DriverRequest.fromJson(_activeOrderData!);
-      await Navigator.of(context).push(
-        MaterialPageRoute(
-          builder: (_) => ActiveDeliveryScreen(request: request),
-        ),
+ Future<void> _goToActiveDelivery() async {
+  if (_activeOrderData == null) {
+    _showErrorSnackBar(AppLocalizations.of(context).noActiveDelivery);
+    return;
+  }
+  try {
+    // Server order = authoritative coordinates / status / price.
+    DriverRequest request = DriverRequest.fromJson(_activeOrderData!);
+
+    // ★ TOS only sends clientId — restore the client identity and
+    //   resolved addresses captured at accept time.
+    if (_driverId != null) {
+      final cached = await ActiveDeliveryStore.read(
+        driverId: _driverId!,
+        orderId: request.requestId,
       );
-      // ★ Refresh availability + active-order link immediately.
-      if (mounted) await _syncAvailabilityState();
-    } catch (e) {
-      print('[HomeScreen] _goToActiveDelivery error: $e');
-      if (mounted) {
-        _showErrorSnackBar(AppLocalizations.of(context).couldNotOpenDelivery);
+      if (cached != null) {
+        request = request.copyWith(
+          clientName:
+              cached.clientName != 'Unknown' ? cached.clientName : null,
+          clientPhone:
+              cached.clientPhone != 'N/A' ? cached.clientPhone : null,
+          pickupAddressName: cached.pickupAddressName,
+          pickupAddressStreet: cached.pickupAddressStreet,
+          pickupAddressCity: cached.pickupAddressCity,
+          dropoffAddressName: cached.dropoffAddressName,
+          dropoffAddressStreet: cached.dropoffAddressStreet,
+          dropoffAddressCity: cached.dropoffAddressCity,
+        );
       }
     }
+
+    if (!mounted) return;
+    await Navigator.of(context).push(
+      MaterialPageRoute(
+        builder: (_) => ActiveDeliveryScreen(request: request),
+      ),
+    );
+    if (mounted) await _syncAvailabilityState();
+  } catch (e) {
+    print('[HomeScreen] _goToActiveDelivery error: $e');
+    if (mounted) {
+      _showErrorSnackBar(AppLocalizations.of(context).couldNotOpenDelivery);
+    }
   }
+}
 
   // ─────────────────────────────────────────────────────
   // ACTIVE ORDER STATUS HELPER
