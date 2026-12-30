@@ -5,6 +5,8 @@ import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/l10n/app_localizations.dart';
 import '../core/models/driver_request.dart';
+import '../core/services/access_control_service.dart';
+import 'account_blocked_screen.dart';
 import '../core/services/auth_service.dart';
 import '../core/services/device_service.dart';
 import '../core/services/driver_service.dart';
@@ -13,6 +15,7 @@ import '../core/services/notification_service.dart';
 import '../core/services/user_service.dart';
 import '../core/services/vehicle_service.dart';
 import '../core/services/wallet_service.dart';
+import '../core/services/app_update_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
 import 'home_screen.dart';
@@ -27,7 +30,7 @@ class _TaskItem {
   final IconData icon;
   _TaskState state;
   _TaskItem({required this.label, required this.icon})
-      : state = _TaskState.pending;
+    : state = _TaskState.pending;
 }
 
 class PostLoginLoadingScreen extends StatefulWidget {
@@ -109,6 +112,18 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
       _navigateToLogin();
       return;
     }
+        // ── ACCESS GATE — account + device kill switch (same as client) ──
+    // Runs right after login so a banned driver is blocked even on a
+    // brand-new phone, before any vehicle/KYC/wallet work happens.
+    final blocked = await AccessControlService.instance.onLogin();
+    if (!mounted) return;
+    if (blocked) {
+      Navigator.of(context).pushAndRemoveUntil(
+        MaterialPageRoute(builder: (_) => const AccountBlockedScreen()),
+        (route) => false,
+      );
+      return; // 🛑 HARD STOP
+    }
 
     // ── TASK 1: Vehicle Assignment (HARD GATE) ──
     _updateTask(0, _TaskState.running);
@@ -136,9 +151,10 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
           driverId: driverId,
           token: token,
         );
-        needsKyc = !(result['success'] == true &&
-            result['complete'] == true &&
-            result['identityComplete'] == true);
+        needsKyc =
+            !(result['success'] == true &&
+                result['complete'] == true &&
+                result['identityComplete'] == true);
       } else {
         final result = await KycService.checkKycStatus(
           driverId: driverId,
@@ -227,6 +243,12 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
     Navigator.of(
       context,
     ).pushReplacement(MaterialPageRoute(builder: (_) => const HomeScreen()));
+
+    // Optional update sheet after landing (throttled — the splash's
+    // force-check result is reused, no extra network call).
+    AppUpdateService.instance.checkNow().then((info) {
+      if (info != null) AppUpdateService.instance.maybePrompt();
+    });
   }
 
   void _navigateToLogin() {
@@ -245,82 +267,82 @@ class _PostLoginLoadingScreenState extends State<PostLoginLoadingScreen>
       barrierColor: AppColors.deepNavy.withOpacity(0.95),
       builder:
           (ctx) => Dialog(
-        backgroundColor: Colors.transparent,
-        elevation: 0,
-        insetPadding: const EdgeInsets.symmetric(
-          horizontal: 28,
-          vertical: 24,
-        ),
-        child: Container(
-          padding: const EdgeInsets.all(24),
-          decoration: BoxDecoration(
-            color: AppColors.surfaceContainerLowest,
-            borderRadius: BorderRadius.circular(24),
-          ),
-          child: Column(
-            mainAxisSize: MainAxisSize.min,
-            children: [
-              Container(
-                width: 72,
-                height: 72,
-                decoration: BoxDecoration(
-                  color: AppColors.navOrange.withOpacity(0.12),
-                  shape: BoxShape.circle,
-                ),
-                child: const Icon(
-                  LucideIcons.truck,
-                  size: 34,
-                  color: AppColors.navOrange,
-                ),
+            backgroundColor: Colors.transparent,
+            elevation: 0,
+            insetPadding: const EdgeInsets.symmetric(
+              horizontal: 28,
+              vertical: 24,
+            ),
+            child: Container(
+              padding: const EdgeInsets.all(24),
+              decoration: BoxDecoration(
+                color: AppColors.surfaceContainerLowest,
+                borderRadius: BorderRadius.circular(24),
               ),
-              const SizedBox(height: 16),
-              Text(
-                loc.noVehicleTitle,
-                textAlign: TextAlign.center,
-                style: AppTypography.headlineMd.copyWith(
-                  fontSize: 20,
-                  fontWeight: FontWeight.w800,
-                ),
-              ),
-              const SizedBox(height: 8),
-              Text(
-                loc.noVehicleMessage,
-                textAlign: TextAlign.center,
-                style: AppTypography.bodySm.copyWith(
-                  color: AppColors.onSurfaceVariant,
-                  height: 1.5,
-                ),
-              ),
-              const SizedBox(height: 24),
-              SizedBox(
-                width: double.infinity,
-                height: 48,
-                child: ElevatedButton(
-                  onPressed: () async {
-                    Navigator.of(ctx).pop();
-                    await AuthService.logout();
-                    _navigateToLogin();
-                  },
-                  style: ElevatedButton.styleFrom(
-                    backgroundColor: AppColors.error,
-                    foregroundColor: Colors.white,
-                    shape: RoundedRectangleBorder(
-                      borderRadius: BorderRadius.circular(12),
+              child: Column(
+                mainAxisSize: MainAxisSize.min,
+                children: [
+                  Container(
+                    width: 72,
+                    height: 72,
+                    decoration: BoxDecoration(
+                      color: AppColors.navOrange.withOpacity(0.12),
+                      shape: BoxShape.circle,
+                    ),
+                    child: const Icon(
+                      LucideIcons.truck,
+                      size: 34,
+                      color: AppColors.navOrange,
                     ),
                   ),
-                  child: Text(
-                    loc.signOut,
-                    style: AppTypography.labelLg.copyWith(
-                      color: Colors.white,
-                      fontWeight: FontWeight.w700,
+                  const SizedBox(height: 16),
+                  Text(
+                    loc.noVehicleTitle,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.headlineMd.copyWith(
+                      fontSize: 20,
+                      fontWeight: FontWeight.w800,
                     ),
                   ),
-                ),
+                  const SizedBox(height: 8),
+                  Text(
+                    loc.noVehicleMessage,
+                    textAlign: TextAlign.center,
+                    style: AppTypography.bodySm.copyWith(
+                      color: AppColors.onSurfaceVariant,
+                      height: 1.5,
+                    ),
+                  ),
+                  const SizedBox(height: 24),
+                  SizedBox(
+                    width: double.infinity,
+                    height: 48,
+                    child: ElevatedButton(
+                      onPressed: () async {
+                        Navigator.of(ctx).pop();
+                        await AuthService.logout();
+                        _navigateToLogin();
+                      },
+                      style: ElevatedButton.styleFrom(
+                        backgroundColor: AppColors.error,
+                        foregroundColor: Colors.white,
+                        shape: RoundedRectangleBorder(
+                          borderRadius: BorderRadius.circular(12),
+                        ),
+                      ),
+                      child: Text(
+                        loc.signOut,
+                        style: AppTypography.labelLg.copyWith(
+                          color: Colors.white,
+                          fontWeight: FontWeight.w700,
+                        ),
+                      ),
+                    ),
+                  ),
+                ],
               ),
-            ],
+            ),
           ),
-        ),
-      ),
     );
   }
 

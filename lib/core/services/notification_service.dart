@@ -15,6 +15,7 @@ import 'package:socket_io_client/socket_io_client.dart' as IO;
 import '../models/driver_request.dart';
 import '../services/order_alert_sound_service.dart'; // ← NEW
 import '../services/request_manager.dart';
+import '../services/access_control_service.dart';
 import '../services/request_queue_manager.dart';
 import '../widgets/multi_request_alert_modal.dart';
 
@@ -125,6 +126,13 @@ class NotificationService {
           type == 'request_cancelled') {
         _handleRequestCancelled(data);
       }
+    });
+
+    // ── Admin blocked this account/device live → kill switch ──
+    _socket!.on('account:blocked', (data) {
+      print('[NotificationService] ⛔ account:blocked received');
+      final reason = data is Map ? data['reason']?.toString() : null;
+      AccessControlService.instance.handleServerBlock(reason);
     });
   }
 

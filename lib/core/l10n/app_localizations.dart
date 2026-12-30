@@ -673,6 +673,57 @@ class AppLocalizations {
   String get failedToFetchCancelReasons => _t('failed_to_fetch_cancel_reasons');
   String get failedToCancelOrder => _t('failed_to_cancel_order');
 
+    // ═══════════════════════════════════════════════════════
+  // APP SELF-UPDATE
+  // ═══════════════════════════════════════════════════════
+  String get updateTitle => _t('update_title');
+  String get updateMandatoryTitle => _t('update_mandatory_title');
+  String updateSubtitle(String appName) =>
+      _t('update_subtitle').replaceAll('{appName}', appName);
+  String get updateMandatorySubtitle => _t('update_mandatory_subtitle');
+  String get updateWhatsNew => _t('update_whats_new');
+  String get updateCurrent => _t('update_current');
+  String get updateLatest => _t('update_latest');
+  String get updateLater => _t('update_later');
+  String get updateDownload => _t('update_download');
+  String get updateInstall => _t('update_install');
+  String get updatePreparing => _t('update_preparing');
+  String get updateAllowButton => _t('update_allow_button');
+  String get updateAllowHint => _t('update_allow_hint');
+  String get updateFailed => _t('update_failed');
+  String get updatePause => _t('update_pause');
+  String get updateResume => _t('update_resume');
+  String get updateOffline => _t('update_offline');
+  String get updateIncomplete => _t('update_incomplete');
+  String updateServerError(String code) =>
+      _t('update_server_error').replaceAll('{code}', code);
+  String updateEtaLeft(String time) =>
+      _t('update_eta_left').replaceAll('{time}', time);
+  String updateSavedProgress(String done, String total) =>
+      _t('update_saved_progress')
+          .replaceAll('{done}', done)
+          .replaceAll('{total}', total);
+  String get updateInstallFailed => _t('update_install_failed');
+  String get updateNotifDownloadingTitle => _t('update_notif_downloading_title');
+  String get updateNotifReadyTitle => _t('update_notif_ready_title');
+  String updateNotifReadyBody(String version) =>
+      _t('update_notif_ready_body').replaceAll('{version}', version);
+  String get updateNotifFailedTitle => _t('update_notif_failed_title');
+  String get updateNotifFailedBody => _t('update_notif_failed_body');
+  String get updateCheck => _t('update_check');
+  String get updateUpToDate => _t('update_up_to_date');
+    // ═══════════════════════════════════════════════════════
+  // ACCOUNT / DEVICE BLOCKED
+  // ═══════════════════════════════════════════════════════
+  String get blockedTitle => _t('blocked_title');
+  String get blockedMessage => _t('blocked_message');
+  String get blockedReason => _t('blocked_reason');
+  String get blockedNoReason => _t('blocked_no_reason');
+  String get blockedCheckAgain => _t('blocked_check_again');
+  String get blockedOffline => _t('blocked_offline');
+  String get blockedSupport => _t('blocked_support');
+  String get blockedSignOut => _t('blocked_sign_out');
+
   // ═══════════════════════════════════════════════════════
   // PARAMETERISED METHODS
   // ═══════════════════════════════════════════════════════
@@ -1222,6 +1273,51 @@ class AppLocalizations {
       'failed_to_fetch_cancel_reasons':
           'Failed to fetch cancellation reasons',
       'failed_to_cancel_order': 'Failed to cancel order',
+            // App self-update
+      'update_title': 'Update available',
+      'update_mandatory_title': 'Update required',
+      'update_subtitle': 'A new version of {appName} is ready to install.',
+      'update_mandatory_subtitle':
+          'This version is no longer supported. Install the latest version to continue using Transitoo.',
+      'update_whats_new': "What's new",
+      'update_current': 'Current',
+      'update_latest': 'New',
+      'update_later': 'Later',
+      'update_download': 'Download update',
+      'update_install': 'Install update',
+      'update_preparing': 'Opening installer…',
+      'update_allow_button': 'Open settings',
+      'update_allow_hint':
+          'Android needs your permission to install updates from Transitoo. Enable "Allow from this source", then return to the app — installation continues automatically.',
+      'update_failed': 'Download failed. Check your connection and retry.',
+      'update_pause': 'Pause',
+      'update_resume': 'Resume download',
+      'update_offline':
+          'No internet connection. The download will resume automatically when you\'re back online.',
+      'update_incomplete': 'The download was incomplete. Please try again.',
+      'update_server_error':
+          'The update server returned an error ({code}). Please try again.',
+      'update_eta_left': '{time} left',
+      'update_saved_progress': '{done} of {total} already downloaded',
+      'update_install_failed': 'Could not open the installer. Please try again.',
+      'update_notif_downloading_title': 'Downloading Transitoo update',
+      'update_notif_ready_title': 'Update ready to install',
+      'update_notif_ready_body':
+          'Tap to open Transitoo Driver and install version {version}.',
+      'update_notif_failed_title': 'Update download paused',
+      'update_notif_failed_body': 'Tap to resume the download.',
+      'update_check': 'Check for updates',
+      'update_up_to_date': 'You are on the latest version',
+            // Account / device blocked
+      'blocked_title': 'Account suspended',
+      'blocked_message':
+          'Your account has been suspended by Transitoo. You cannot accept or manage deliveries from this account or device.',
+      'blocked_reason': 'Reason',
+      'blocked_no_reason': 'Contact support for more information.',
+      'blocked_check_again': 'Check again',
+      'blocked_offline': 'Could not reach the server. Check your connection.',
+      'blocked_support': 'Contact support',
+      'blocked_sign_out': 'Sign out',
     },
 
     // ─────────────────── FRENCH ───────────────────
@@ -1772,6 +1868,56 @@ class AppLocalizations {
       'failed_to_fetch_cancel_reasons':
           "Impossible de récupérer les raisons d'annulation",
       'failed_to_cancel_order': "Impossible d'annuler la commande",
+            // Mise à jour de l'application
+      'update_title': 'Mise à jour disponible',
+      'update_mandatory_title': 'Mise à jour obligatoire',
+      'update_subtitle':
+          'Une nouvelle version de {appName} est prête à être installée.',
+      'update_mandatory_subtitle':
+          'Cette version n\'est plus prise en charge. Installez la dernière version pour continuer à utiliser Transitoo.',
+      'update_whats_new': 'Nouveautés',
+      'update_current': 'Actuelle',
+      'update_latest': 'Nouvelle',
+      'update_later': 'Plus tard',
+      'update_download': 'Télécharger la mise à jour',
+      'update_install': 'Installer la mise à jour',
+      'update_preparing': 'Ouverture de l\'installateur…',
+      'update_allow_button': 'Ouvrir les paramètres',
+      'update_allow_hint':
+          'Android a besoin de votre autorisation pour installer les mises à jour Transitoo. Activez « Autoriser depuis cette source », puis revenez dans l\'application — l\'installation continue automatiquement.',
+      'update_failed':
+          'Échec du téléchargement. Vérifiez votre connexion et réessayez.',
+      'update_pause': 'Pause',
+      'update_resume': 'Reprendre le téléchargement',
+      'update_offline':
+          'Pas de connexion Internet. Le téléchargement reprendra automatiquement dès le retour du réseau.',
+      'update_incomplete': 'Le téléchargement était incomplet. Veuillez réessayer.',
+      'update_server_error':
+          'Le serveur de mise à jour a renvoyé une erreur ({code}). Veuillez réessayer.',
+      'update_eta_left': '{time} restantes',
+      'update_saved_progress': '{done} sur {total} déjà téléchargés',
+      'update_install_failed':
+          'Impossible d\'ouvrir l\'installateur. Veuillez réessayer.',
+      'update_notif_downloading_title':
+          'Téléchargement de la mise à jour Transitoo',
+      'update_notif_ready_title': 'Mise à jour prête à installer',
+      'update_notif_ready_body':
+          'Touchez pour ouvrir Transitoo Chauffeur et installer la version {version}.',
+      'update_notif_failed_title': 'Téléchargement de la mise à jour en pause',
+      'update_notif_failed_body': 'Touchez pour reprendre le téléchargement.',
+      'update_check': 'Rechercher des mises à jour',
+      'update_up_to_date': 'Vous avez la dernière version',
+            // Compte / appareil bloqué
+      'blocked_title': 'Compte suspendu',
+      'blocked_message':
+          'Votre compte a été suspendu par Transitoo. Vous ne pouvez plus accepter ni gérer de livraisons depuis ce compte ou cet appareil.',
+      'blocked_reason': 'Motif',
+      'blocked_no_reason': 'Contactez le support pour plus d\'informations.',
+      'blocked_check_again': 'Vérifier à nouveau',
+      'blocked_offline':
+          'Impossible de joindre le serveur. Vérifiez votre connexion.',
+      'blocked_support': 'Contacter le support',
+      'blocked_sign_out': 'Se déconnecter',
     },
   };
 }

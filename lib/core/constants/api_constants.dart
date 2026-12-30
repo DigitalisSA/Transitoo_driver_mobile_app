@@ -2,6 +2,15 @@
 class ApiConstants {
   ApiConstants._();
 
+    // ═══════════════════════════════════════════════════════════
+  // APP SELF-UPDATE (TNOT) — same public manifest the client uses
+  // ═══════════════════════════════════════════════════════════
+  static const String appVersionEndpoint = '$notiBaseUrl/api/app/version';
+    // ── Device registry + access control (TNOT) — same as client_app ──
+  static const String deviceRegisterEndpoint =
+      '$notiBaseUrl/api/app/devices/register';
+  static const String accessCheckEndpoint = '$notiBaseUrl/api/app/access';
+
   // ═══════════════════════════════════════════════════════════
   // BASE URL
   // ═══════════════════════════════════════════════════════════

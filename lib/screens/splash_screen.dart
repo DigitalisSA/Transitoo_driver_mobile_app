@@ -1,9 +1,16 @@
 // lib/screens/splash_screen.dart
+// Animated splash + UPDATE WALL + ACCESS GATE.
+// A mandatory update blocks before login; a persisted/live account or
+// device block replaces the login route with the blocked screen.
 import 'package:flutter/material.dart';
 import 'dart:async';
 import '../core/l10n/app_localizations.dart';
+import '../core/services/access_control_service.dart';
+import '../core/services/app_update_service.dart';
 import '../core/theme/app_colors.dart';
 import '../core/theme/app_typography.dart';
+import 'account_blocked_screen.dart';
+import 'app_update_screen.dart';
 import 'login_screen.dart';
 
 class SplashScreen extends StatefulWidget {
@@ -22,27 +29,50 @@ class _SplashScreenState extends State<SplashScreen>
   void initState() {
     super.initState();
     print('[SplashScreen] Initializing splash screen');
-
     _controller = AnimationController(
       vsync: this,
       duration: const Duration(milliseconds: 1500),
     );
-
     _fadeAnimation = CurvedAnimation(
       parent: _controller,
       curve: Curves.easeInOut,
     );
-
     _controller.forward();
+    _initialize();
+  }
 
-    Timer(const Duration(seconds: 3), () {
-      print('[SplashScreen] Navigating to LoginScreen');
-      if (mounted) {
-        Navigator.of(context).pushReplacement(
-          MaterialPageRoute(builder: (_) => const LoginScreen()),
-        );
-      }
-    });
+  Future<void> _initialize() async {
+    // Keep the brand moment, then run the gates.
+    await Future.delayed(const Duration(milliseconds: 2200));
+    if (!mounted) return;
+
+    // 1) UPDATE WALL — applies even before login (public endpoint).
+    await AppUpdateService.instance.init();
+    final update = await AppUpdateService.instance.checkNow(force: true);
+    if (!mounted) return;
+    if (update != null && AppUpdateService.instance.isMandatory) {
+      print('[SplashScreen] Mandatory update — showing update wall');
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const ForceUpdateScreen()),
+      );
+      return;
+    }
+
+    // 2) ACCESS GATE — persisted block first, then live register + check.
+    final blocked = await AccessControlService.instance.onAppStart();
+    if (!mounted) return;
+    if (blocked) {
+      print('[SplashScreen] Account/device blocked — showing blocked screen');
+      Navigator.of(context).pushReplacement(
+        MaterialPageRoute(builder: (_) => const AccountBlockedScreen()),
+      );
+      return;
+    }
+
+    print('[SplashScreen] Navigating to LoginScreen');
+    Navigator.of(context).pushReplacement(
+      MaterialPageRoute(builder: (_) => const LoginScreen()),
+    );
   }
 
   @override
@@ -55,7 +85,6 @@ class _SplashScreenState extends State<SplashScreen>
   @override
   Widget build(BuildContext context) {
     final loc = AppLocalizations.of(context);
-
     return Scaffold(
       body: Container(
         decoration: const BoxDecoration(

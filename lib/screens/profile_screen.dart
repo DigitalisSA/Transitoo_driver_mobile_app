@@ -15,6 +15,7 @@ import 'package:driver_app/screens/home_screen.dart';
 import 'package:driver_app/screens/kyc_status_screen.dart';
 import 'package:driver_app/screens/kyc_upload_screen.dart';
 import 'package:driver_app/screens/vehicle_screen.dart';
+import '../core/services/app_update_service.dart';
 import 'package:flutter/material.dart';
 import 'package:flutter_lucide/flutter_lucide.dart';
 import '../core/services/auth_service.dart';
@@ -969,13 +970,12 @@ class _ProfileScreenState extends State<ProfileScreen>
       ),
     );
   }
-
+    
   // ═══════════════════════════════════════════════════════════
   // SUPPORT SECTION
   // ═══════════════════════════════════════════════════════════
   Widget _buildSupportSection() {
     final loc = AppLocalizations.of(context);
-
     return _buildSection(
       title: loc.support,
       children: [
@@ -999,9 +999,32 @@ class _ProfileScreenState extends State<ProfileScreen>
         ),
         _buildListTile(
           icon: LucideIcons.lock,
-          iconColor: AppColors.deepNavy,
+          iconColor: AppColors.fleetGreen,
           title: loc.privacyPolicy,
           onTap: () {},
+        ),
+        // ── NEW: manual self-update check (always fresh, always prompts) ──
+        _buildListTile(
+          icon: LucideIcons.refresh_cw,
+          iconColor: AppColors.deepNavy,
+          title: loc.updateCheck,
+          subtitle: 'v${AppUpdateService.instance.currentVersion}',
+          onTap: () async {
+            final found = await AppUpdateService.instance.checkAndPromptNow();
+            if (!found && mounted) {
+              ScaffoldMessenger.of(context).showSnackBar(
+                SnackBar(
+                  content: Text(loc.updateUpToDate),
+                  backgroundColor: AppColors.fleetGreen,
+                  behavior: SnackBarBehavior.floating,
+                  shape: RoundedRectangleBorder(
+                    borderRadius: BorderRadius.circular(8),
+                  ),
+                  duration: const Duration(seconds: 2),
+                ),
+              );
+            }
+          },
         ),
       ],
     );
